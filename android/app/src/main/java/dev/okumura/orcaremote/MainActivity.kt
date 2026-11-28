@@ -233,7 +233,7 @@ private fun RemoteApp(
             }
         }
         composable<ShareRoute> { entry ->
-            if (api != null) ShareScreen(api, back, openSettings) { bot, chat ->
+            if (api != null) ShareScreen(api, meta, back, openSettings) { bot, chat ->
                 val draft = entry.savedStateHandle.get<String>(SharedDraftKey)
                 nav.navigate(ChatsRoute(bot, entry.id)) { popUpTo<ShareRoute> { inclusive = true } }
                 if (chat == null) nav.navigate(NewChatRoute(bot, entry.id))

@@ -29,7 +29,7 @@ internal fun ApplySharedDraft(destination: SavedStateHandle, sender: SendModel<S
 }
 
 @Composable
-internal fun ShareScreen(api: OrcaApi, back: () -> Unit, settings: () -> Unit, select: (String, Chat?) -> Unit) {
+internal fun ShareScreen(api: OrcaApi, meta: ChatMetaStore, back: () -> Unit, settings: () -> Unit, select: (String, Chat?) -> Unit) {
     var selected by rememberSaveable { mutableStateOf<String?>(null) }
     val bot = selected
     androidx.activity.compose.BackHandler(bot != null) { selected = null }
@@ -50,7 +50,7 @@ internal fun ShareScreen(api: OrcaApi, back: () -> Unit, settings: () -> Unit, s
                 ListRow("新しいチャットで送る", { select(bot, null) }, leading = { OrcaIcon(R.drawable.ic_new) })
                 DataContent(Modifier.weight(1f), chats, settings) { list ->
                     LazyColumn {
-                        items(list, key = { it.id }) { chat ->
+                        items(list.filterNot { meta.archived(bot, it) }, key = { it.id }) { chat ->
                             ListRow(chat.displayTitle, { select(bot, chat) }, leading = { OrcaIcon(R.drawable.ic_chat) })
                         }
                     }

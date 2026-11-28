@@ -52,7 +52,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -418,12 +417,7 @@ internal fun TasksScreen(api: OrcaApi, back: () -> Unit, settings: () -> Unit, a
                             TaskItem(task, bots, today, task.id in busy, { toggle(task) }, { setDue(task, it) }) { editing = task.id }
                         }
                         if (done.isNotEmpty()) item(key = "header:done") {
-                            Text(
-                                (if (showDone) "▾ " else "▸ ") + "完了済み (${done.size}件)",
-                                Modifier.fillMaxWidth().clickable { showDone = !showDone }.padding(OrcaInset).semantics { heading() },
-                                style = MaterialTheme.typography.titleSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                            FoldHeader("完了済み", done.size, showDone) { showDone = !showDone }
                         }
                         if (showDone) items(done, key = { "task:${it.id}" }) { task ->
                             TaskItem(task, bots, today, task.id in busy, { toggle(task) }, {}) { editing = task.id }
