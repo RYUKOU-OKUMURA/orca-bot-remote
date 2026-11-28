@@ -114,4 +114,116 @@ class ChatMetaStoreTest {
         assertFalse(restored.pinned("B","b"))
         assertTrue(restored.unread(bot.copy(lastActivityAt = 21)))
     }
+
+    private val now = 100 * DayMillis
+    private fun listed(vararg chats: Chat) = ChatMetaStore(emptyMap()) { _, _ -> }.also {
+        it.observeBots(listOf(bot))
+        it.observeChats("B", chats.toList())
+    }
+
+    @Test fun archiveHidesUnpinsAndMarksReadThenRestore() {
+        val c = Chat("c", home = false, lastActivityAt = 30)
+        val meta = listed(a, b, c)
+        meta.togglePin("B", "c")
+        assertTrue(meta.unread("B", c))
+        assertNotNull(meta.archive("B", listOf(c)))
+        assertTrue(meta.archived("B", c))
+        assertFalse(meta.pinned("B", "c"))
+        assertFalse(meta.unread("B", c))
+        assertEquals(listOf(a, b) to listOf(c), meta.split("B", listOf(a, b, c)))
+        meta.restore("B", "c")
+        assertFalse(meta.archived("B", c))
+        assertFalse(meta.pinned("B", "c"))
+    }
+
+    @Test fun homeAndWorkingChatsCannotBeArchived() {
+        val working = Chat("w", home = false, lastActivityAt = 1, working = true)
+        val meta = listed(a, working)
+        assertNull(meta.archive("B", listOf(a)))
+        assertNull(meta.archive("B", listOf(working)))
+        assertFalse(meta.archived("B", a))
+        assertFalse(meta.archived("B", working))
+    }
+
+    @Test fun newerActivityRestoresButSameTimeStaysArchived() {
+        val saved = mutableMapOf<String, BotMeta>()
+        val meta = ChatMetaStore(saved) { k, v -> saved[k] = v }
+        meta.observeChats("B", listOf(a, b))
+        meta.archive("B", listOf(b))
+        meta.observeChats("B", listOf(a, b))
+        assertTrue(meta.archived("B", b))
+        val newer = b.copy(lastActivityAt = 21)
+        assertFalse(meta.archived("B", newer))
+        meta.observeChats("B", listOf(a, newer))
+        assertEquals(emptyMap<String, Long>(), saved.getValue("B").archived)
+        assertFalse(meta.archived("B", b))
+    }
+
+    @Test fun vanishedChatsAreDroppedFromArchive() {
+        val saved = mutableMapOf<String, BotMeta>()
+        val meta = ChatMetaStore(saved) { k, v -> saved[k] = v }
+        meta.observeChats("B", listOf(a, b))
+        meta.archive("B", listOf(b))
+        meta.observeChats("B", listOf(a))
+        assertEquals(emptyMap<String, Long>(), saved.getValue("B").archived)
+    }
+
+    @Test fun cleanupSkipsHomeWorkingUnreadPinnedAndUsesInclusiveDayBoundaries() {
+        val three = Chat("3", home = false, lastActivityAt = now - 3 * DayMillis)
+        val almostThree = Chat("3-", home = false, lastActivityAt = now - 3 * DayMillis + 1)
+        val seven = Chat("7", home = false, lastActivityAt = now - 7 * DayMillis)
+        val almostSeven = Chat("7-", home = false, lastActivityAt = now - 7 * DayMillis + 1)
+        val unknown = Chat("?", home = false)
+        val oldHome = Chat("h", home = true, lastActivityAt = 1)
+        val working = Chat("w", home = false, lastActivityAt = 1, working = true)
+        val pinned = Chat("p", home = false, lastActivityAt = 1)
+        val unread = Chat("u", home = false, lastActivityAt = 2)
+        val all = listOf(three, almostThree, seven, almostSeven, unknown, oldHome, working, pinned, unread)
+        val meta = listed(*all.toTypedArray())
+        all.forEach { meta.markRead("B", it.id, it.lastActivityAt ?: 0) }
+        val current = all.map { if (it == unread) it.copy(lastActivityAt = 3) else it }
+        meta.observeChats("B", current)
+        meta.togglePin("B", "p")
+        fun ids(before: Long?) = meta.cleanupTargets("B", current, before).map { it.id }.toSet()
+        assertEquals(setOf("3", "7", "7-"), ids(now - 3 * DayMillis))
+        assertEquals(setOf("7"), ids(now - 7 * DayMillis))
+        assertEquals(setOf("3", "3-", "7", "7-", "?"), ids(null))
+        assertNull(meta.archive("B", emptyList()))
+    }
+
+    @Test fun bulkUndoRestoresPinsAndReadMarks() {
+        val saved = mutableMapOf<String, BotMeta>()
+        val meta = ChatMetaStore(saved) { k, v -> saved[k] = v }
+        val c = Chat("c", home = false, lastActivityAt = 30)
+        meta.observeBots(listOf(bot))
+        meta.observeChats("B", listOf(a, b, c))
+        meta.togglePin("B", "b")
+        val before = saved.getValue("B")
+        val undo = meta.archive("B", listOf(a, b, c))!!
+        assertEquals(setOf("b", "c"), undo.ids)
+        meta.undo(undo)
+        assertEquals(before, saved.getValue("B"))
+        assertTrue(meta.unread("B", c))
+        assertTrue(meta.pinned("B", "b"))
+    }
+
+    @Test fun archivedChatsDoNotMakeTheBotUnread() {
+        val c = Chat("c", home = false, lastActivityAt = 30)
+        val meta = listed(a, b, c)
+        val latest = bot.copy(lastActivityAt = 30)
+        meta.markRead("B", "b", 20)
+        assertTrue(meta.unread(latest))
+        meta.archive("B", listOf(c))
+        assertFalse(meta.unread(latest))
+        meta.observeChats("B", listOf(a, b, c))
+        assertFalse(meta.unread(latest))
+    }
+
+    @Test fun savedMetadataWithoutArchiveStillLoads() {
+        val old = """{"readAt":10,"initialized":true,"read":{"a":10},"activity":{"a":10},"pins":["a"]}"""
+        assertEquals(BotMeta(readAt = 10, initialized = true, read = mapOf("a" to 10L), activity = mapOf("a" to 10L), pins = setOf("a")),
+            restoreBotMeta(old))
+        val archived = BotMeta(archived = mapOf("b" to 20L))
+        assertEquals(archived, restoreBotMeta(apiJson.encodeToString(archived)))
+    }
 }

@@ -12,7 +12,16 @@ internal data class BotMeta(
     val read: Map<String, Long> = emptyMap(),
     val activity: Map<String, Long> = emptyMap(),
     val pins: Set<String> = emptySet(),
+    /** chatId → that chat's lastActivityAt when archived; newer activity brings it back. */
+    val archived: Map<String, Long> = emptyMap(),
 )
+
+/** What an archive changed, so the snackbar can put pins and read marks back. */
+internal data class ArchiveUndo(val bot: String, val ids: Set<String>, val pins: Set<String>, val read: Map<String, Long>)
+
+internal const val DayMillis = 24 * 60 * 60 * 1000L
+
+internal fun Chat.archivable() = !home && !working
 
 internal class ChatMetaStore(
     initial: Map<String, BotMeta>,
@@ -48,7 +57,8 @@ internal class ChatMetaStore(
         val read = if (old.initialized) old.read.filterKeys(activity::containsKey) else activity.mapValues { (id, at) ->
             maxOf(old.read[id] ?: 0, minOf(at, baseline))
         }
-        save(bot, old.copy(initialized = true, readAt = baseline, read = read, activity = activity))
+        val archived = old.archived.filter { (id, at) -> activity[id]?.let { it <= at } == true }
+        save(bot, old.copy(initialized = true, readAt = baseline, read = read, activity = activity, archived = archived))
     }
 
     fun markRead(bot: String, id: String, at: Long = System.currentTimeMillis()) {
@@ -77,6 +87,48 @@ internal class ChatMetaStore(
         val old = meta(bot)
         save(bot, old.copy(pins = if (id in old.pins) old.pins - id else old.pins + id))
     }
+
+    fun archived(bot: String, chat: Chat) = meta(bot).archived[chat.id]?.let { (chat.lastActivityAt ?: 0) <= it } == true
+
+    /** Archives the archivable chats: unpins them and marks them read. */
+    fun archive(bot: String, chats: List<Chat>): ArchiveUndo? {
+        val old = meta(bot)
+        val targets = chats.filter { it.archivable() && !archived(bot, it) }
+        if (targets.isEmpty()) return null
+        val ids = targets.map { it.id }.toSet()
+        save(bot, old.copy(
+            archived = old.archived + targets.associate { it.id to (it.lastActivityAt ?: 0) },
+            pins = old.pins - ids,
+            read = old.read + targets.associate {
+                it.id to maxOf(old.read[it.id] ?: 0, old.activity[it.id] ?: 0, it.lastActivityAt ?: 0)
+            },
+        ))
+        return ArchiveUndo(bot, ids, old.pins intersect ids, old.read.filterKeys(ids::contains))
+    }
+
+    fun undo(change: ArchiveUndo) {
+        val old = meta(change.bot)
+        save(change.bot, old.copy(
+            archived = old.archived - change.ids,
+            pins = old.pins + change.pins,
+            read = old.read - change.ids + change.read,
+        ))
+    }
+
+    fun restore(bot: String, id: String) {
+        val old = meta(bot)
+        save(bot, old.copy(archived = old.archived - id))
+    }
+
+    /** Bulk cleanup never touches unread or pinned chats; [before] limits it to activity at or before that time. */
+    fun cleanupTargets(bot: String, chats: List<Chat>, before: Long? = null) = chats.filter {
+        it.archivable() && !archived(bot, it) && !unread(bot, it) && !pinned(bot, it.id) &&
+            (before == null || it.lastActivityAt?.let { at -> at <= before } == true)
+    }
+
+    /** Active chats in display order, then archived chats newest first. */
+    fun split(bot: String, chats: List<Chat>) = chats.partition { !archived(bot, it) }
+        .let { (active, archived) -> sorted(bot, active) to archived.sortedByDescending { it.lastActivityAt } }
 
     fun sorted(bot: String, chats: List<Chat>) = chats.sortedWith(
         compareByDescending<Chat> { pinned(bot, it.id) }
