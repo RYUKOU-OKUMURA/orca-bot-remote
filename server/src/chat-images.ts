@@ -1,3 +1,4 @@
+import { execFile, type ChildProcess, type ExecFileException } from 'node:child_process';
 import { createHmac, randomBytes } from 'node:crypto';
 import { constants } from 'node:fs';
 import { open, realpath, stat, type FileHandle } from 'node:fs/promises';
@@ -14,6 +15,7 @@ type ImageVersion = { realPath: string; mtimeMs: number; size: number };
 
 const key = randomBytes(32);
 const maxRegistered = 2_000;
+export const imageBudgetMs = 2_000;
 const home = homedir();
 const allowedRoots = [
   attachmentStore(),
@@ -72,13 +74,56 @@ function inside(root: string, file: string) {
   return path !== '' && path !== '..' && !path.startsWith('..' + sep) && !isAbsolute(path);
 }
 
-export function createChatImages(roots = allowedRoots) {
-  const registered = new Map<string, Registered>();
-
-  function canonicalRoots() {
-    return Promise.all(roots.map(root => realpath(root).catch(() => null)));
+const probeScript = `
+  import { opendir, realpath } from 'node:fs/promises';
+  try {
+    const path = await realpath(process.argv[1]);
+    const folder = await opendir(path);
+    try { await folder.read(); } finally { await folder.close(); }
+    process.stdout.write(path);
+  } catch (error) {
+    if (error?.code !== 'ENOENT') process.exitCode = 1;
   }
+`;
 
+type RunProbe = (file: string, args: string[], options: { encoding: 'utf8' },
+  callback: (error: ExecFileException | null, stdout: string) => void) => Pick<ChildProcess, 'kill'>;
+
+function readableRoot(root: string, runProbe: RunProbe): Promise<string | null> {
+  return new Promise(resolve => {
+    const exclude = (reason: string) => {
+      console.error(`チャット画像の許可フォルダを除外しました (${root}) ${reason}`);
+      resolve(null);
+    };
+    let child: ReturnType<RunProbe>;
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill('SIGKILL');
+      exclude('応答期限切れ');
+    }, imageBudgetMs);
+    try {
+      child = runProbe(process.execPath, ['--input-type=module', '-e', probeScript, '--', root],
+        { encoding: 'utf8' }, (error, stdout) => {
+          if (timedOut) return;
+          clearTimeout(timer);
+          if (error) exclude('読み取り失敗');
+          else if (!stdout) resolve(null);
+          else if (isAbsolute(stdout) && !/\p{Cc}/u.test(stdout)) resolve(stdout);
+          else exclude('確認結果のパスが無効');
+        });
+    } catch {
+      clearTimeout(timer);
+      exclude('確認プロセスの起動失敗');
+    }
+  });
+}
+
+export function createChatImages(roots = allowedRoots, runProbe: RunProbe = execFile, openFile = open) {
+  const registered = new Map<string, Registered>();
+  const readableRoots = Promise.all(roots.map(root => readableRoot(root, runProbe)));
+
+  // ponytail: 確認済みフォルダでも個別ファイルが応答しなければスレッドは残り得る。必要になったらファイル読み出しも子プロセスへ。
   async function verified(path: string, allowed: (string | null)[]) {
     if (!rasterExtensionType(path)) return null;
     let file: FileHandle | undefined;
@@ -87,7 +132,7 @@ export function createChatImages(roots = allowedRoots) {
       if (!allowed.some(root => root && inside(root, realPath))) return null;
       const expected = rasterExtensionType(realPath);
       if (!expected) return null;
-      file = await open(realPath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+      file = await openFile(realPath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
       const opened = await file.stat();
       if (!opened.isFile() || opened.size > maxUploadBytes) return null;
 
@@ -109,15 +154,17 @@ export function createChatImages(roots = allowedRoots) {
   }
 
   return {
-    async issue(bot: string, chat: string, refs: ImageRef[]): Promise<ChatImage[]> {
+    async issue(bot: string, chat: string, refs: ImageRef[], signal?: AbortSignal): Promise<ChatImage[]> {
       if (refs.length === 0) return [];
-      const allowed = await canonicalRoots();
+      const allowed = await readableRoots;
       const images = new Map<string, ChatImage>();
       for (const ref of refs) {
+        if (signal?.aborted) return [];
         const path = localPath(ref.path, false);
         const checked = path && await verified(path, allowed);
         if (!checked) continue;
         await checked.file.close().catch(() => {});
+        if (signal?.aborted) return [];
         const { realPath } = checked;
         const previous = images.get(realPath);
         if (previous) {
@@ -137,7 +184,7 @@ export function createChatImages(roots = allowedRoots) {
     async download(bot: string, chat: string, id: string, response: ServerResponse) {
       const entry = registered.get(id);
       if (!entry || entry.bot !== bot || entry.chat !== chat) return false;
-      const checked = await verified(entry.realPath, await canonicalRoots());
+      const checked = await verified(entry.realPath, await readableRoots);
       if (!checked) return false;
       const { file, size, type, realPath } = checked;
       try {

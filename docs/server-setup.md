@@ -49,6 +49,12 @@ Bot 一覧を受け取れたら、Android から同じ IP または MagicDNS 名
 
 標準出力は `~/Library/Logs/orca-bot-remote/access.log` に保存され、1リクエストにつきルートのテンプレート、HTTP ステータス、所要時間が1行で出ます。認証失敗時は `unauthenticated`、不明なルートは `unknown` と記録します。起動エラーは同じディレクトリの `error.log` に出ます。
 
+## ダウンロードフォルダのチャット画像
+
+`~/Downloads` の画像を配信するには、LaunchAgent から起動される Node.js に macOS の読み取り許可が必要です。Mac mini の画面にアクセスの確認が出た場合は許可を選ぶか、「システム設定」→「プライバシーとセキュリティ」の「ファイルとフォルダ」でダウンロードへのアクセスを許可します。「フルディスクアクセス」でも対象の Node.js に許可を与えられます。Node.js のパスは設置済み plist の `ProgramArguments` の先頭で確認できます。nvm で Node.js の版を変えるとパスが変わるため、新しい実行ファイルに許可を与えてください。[Apple のファイルアクセス権の説明](https://support.apple.com/ja-jp/guide/security/secddd1d86a6/web)
+
+サーバーは起動時にフォルダごとの確認を別プロセスで行います。確認に失敗したフォルダは再起動まで画像配信の対象から外し、存在するフォルダの除外は `error.log` に1行記録します。許可を変更したら `launchctl kickstart -k gui/$(id -u)/dev.okumura.orca-bot-remote` で再起動し、チャット履歴を再取得してください。検証では許可設定を変更していないため、確認ダイアログの表示と、許可付与後の再起動で画像が表示されることは未確認です。
+
 ## アプリの新しい版を置く
 
 Mac mini でリポジトリのルートから実行します。

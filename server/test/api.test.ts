@@ -11,6 +11,7 @@ import { PassThrough } from 'node:stream';
 import { after, before, beforeEach, test, type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { createChatImages } from '../src/chat-images.ts';
 import { readConfig } from '../src/config.ts';
 import { createApi } from '../src/http.ts';
 import { clearReadCache, createOrca, OrcaError } from '../src/orca.ts';
@@ -45,12 +46,13 @@ function recordOrcaCalls(t: TestContext) {
   return { bin, calls: () => readFileSync(`${bin}.calls`, 'utf8').trim().split('\n') };
 }
 
-async function listenApi(t: TestContext, summaryId?: string, bin = orcaBin, requestTimeoutMs?: number, write?: OrcaWrite) {
+async function listenApi(t: TestContext, summaryId?: string, bin = orcaBin, requestTimeoutMs?: number,
+  write?: OrcaWrite, chatImages?: ReturnType<typeof createChatImages>) {
   const config = readConfig({
     HOST: '100.113.115.59', TOKEN_FILE: join(tokenDir, 'token'),
     ORCA_BIN: bin, SUMMARY_AUTOMATION_ID: summaryId
   });
-  const server = createApi({ ...config, write, tasksFile: join(tokenDir, 'missing', 'tasks.json') }, requestTimeoutMs);
+  const server = createApi({ ...config, write, chatImages, tasksFile: join(tokenDir, 'missing', 'tasks.json') }, requestTimeoutMs);
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(async () => {
@@ -403,6 +405,47 @@ test('本文の画像はアシスタントの発言から抽出し、ユーザ�
   const history = await response.json();
   assert.deepEqual(history.entries.map((entry: { images?: { name: string }[] }) =>
     entry.images?.map(image => image.name)), [undefined, ['画像.png'], ['添付.png'], undefined]);
+});
+
+test('画像発行の合計が2秒を超えたら残りの画像を検査せず本文を返す', async t => {
+  const { bin, entries } = imageHistoryFixture(t, path => Array.from({ length: 9 }, (_, index) => ({
+    kind: 'message', role: 'assistant', text: `\`${path}\` ${index}`
+  })));
+  let issued = 0;
+  const chatImages: ReturnType<typeof createChatImages> = {
+    async issue() {
+      const attempt = ++issued;
+      await delay(300);
+      return attempt === 7 ? [{ id: 'too-late', name: '画像.png', alt: null }] : [];
+    },
+    async download() { return false; }
+  };
+  const server = await listenApi(t, undefined, bin, undefined, fakeWrite([]), chatImages);
+  const response = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}${messages}`, {
+    headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(3000)
+  });
+  assert.equal(response.status, 200);
+  assert.deepEqual((await response.json()).entries, entries);
+  assert.ok(issued > 1 && issued < entries.length);
+  const issuedAtResponse = issued;
+  await delay(330);
+  assert.equal(issued, issuedAtResponse);
+});
+
+test('64 KiB を超えるチャット画像を元の長さと内容で配信する', async t => {
+  const { path, png, bin } = imageHistoryFixture(t);
+  const bytes = Buffer.concat([png, Buffer.alloc(64 * 1024 + 1, 0xa5), Buffer.from('end')]);
+  writeFileSync(path, bytes);
+  const server = await listenApi(t, undefined, bin, undefined, fakeWrite([]));
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const headers = { Authorization: `Bearer ${token}` };
+  const history = await fetch(base + messages, { headers });
+  assert.equal(history.status, 200);
+  const { id } = (await history.json()).entries[2].images[0];
+  const response = await fetch(base + messages.replace('/messages', `/images/${id}`), { headers });
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('content-length'), String(bytes.length));
+  assert.deepEqual(Buffer.from(await response.arrayBuffer()), bytes);
 });
 
 test('画像 ID は更新時刻とサイズで変わり、更新前の ID では取得できない', async t => {

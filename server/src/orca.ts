@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { readdir, readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { textImageRefs, type ChatImage, type createChatImages } from './chat-images.ts';
+import { imageBudgetMs, textImageRefs, type ChatImage, type createChatImages } from './chat-images.ts';
 import type { OrcaWrite } from './orca-write.ts';
 
 const maxOutputBytes = 4 * 1024 * 1024;
@@ -485,6 +485,10 @@ export function createOrca(orcaBin: string, summaryId: string | undefined, signa
       const matched = suffix.every(({ role, text }, index) =>
         role === messages[offset + index].role && text === messages[offset + index].text);
 
+      const imageBudget = AbortSignal.timeout(imageBudgetMs);
+      const imageTimeout = new Promise<ChatImage[]>(resolve => {
+        imageBudget.addEventListener('abort', () => resolve([]), { once: true });
+      });
       const result: Entry[] = [];
       let index = 0;
       for (const entry of entries) {
@@ -492,8 +496,15 @@ export function createOrca(orcaBin: string, summaryId: string | undefined, signa
         if (entry.kind !== 'message') continue;
         const refs = matched ? suffix[index - offset]?.refs ?? [] : [];
         index++;
-        const textRefs = entry.role === 'assistant' ? textImageRefs(entry.text) : [];
-        const found = await images.issue(bot.name, chatId, [...textRefs, ...refs]);
+        let found: ChatImage[] = [];
+        if (!imageBudget.aborted) {
+          try {
+            const textRefs = entry.role === 'assistant' ? textImageRefs(entry.text) : [];
+            found = await Promise.race([imageTimeout, images.issue(bot.name, chatId, [...textRefs, ...refs], imageBudget)]);
+          } catch {
+            // Images are optional even when file verification fails.
+          }
+        }
         result.push({
           kind: entry.kind, role: entry.role, text: entry.text,
           ...(found.length ? { images: found } : {})

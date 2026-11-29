@@ -137,11 +137,11 @@ function readJson(request: IncomingMessage, signal: AbortSignal, maxBodyBytes: n
 }
 
 export function createApi({ orcaBin, digest, summaryId, write = createOrcaWrite(), shutdownSignal, appDir,
-  pollIntervalMs, keepaliveIntervalMs, tasksFile }: {
+  pollIntervalMs, keepaliveIntervalMs, tasksFile, chatImages = createChatImages() }: {
   orcaBin: string; digest: Buffer; summaryId?: string; write?: OrcaWrite; shutdownSignal?: AbortSignal; appDir?: string;
   pollIntervalMs?: number; keepaliveIntervalMs?: number; tasksFile?: string;
+  chatImages?: ReturnType<typeof createChatImages>;
 }, requestTimeoutMs = 55_000) {
-  const chatImages = createChatImages();
   const appRelease = createAppRelease(appDir);
   const tasks = createTasks(tasksFile);
   const events = createEvents(orcaBin, summaryId, requestTimeoutMs, tasks.list, pollIntervalMs, keepaliveIntervalMs);

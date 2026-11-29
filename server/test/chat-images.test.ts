@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, rm, symlink, truncate, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, open, realpath, rm, symlink, truncate, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join, relative } from 'node:path';
 import { test, type TestContext } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { maxUploadBytes } from '../src/attachments.ts';
-import { createChatImages, textImageRefs } from '../src/chat-images.ts';
+import { createChatImages, imageBudgetMs, textImageRefs } from '../src/chat-images.ts';
 
 const png = Buffer.from('89504e470d0a1a0a', 'hex');
 const ref = (path: string) => ({ path, alt: null });
@@ -125,4 +126,97 @@ test('SVG、偽装拡張子、ディレクトリ、20 MiB を超える画像を�
   assert.equal((await images.issue('bot', 'chat', [ref(large)])).length, 1);
   await truncate(large, maxUploadBytes + 1);
   assert.deepEqual(await images.issue('bot', 'chat', [svg, wrong, mismatch, directory, large].map(ref)), []);
+});
+
+test('起動時の確認が止まったフォルダを除外し、外からのシンボリックリンクにも open を呼ばない', async t => {
+  const { dir, root } = await sandbox(t);
+  const blockedRoot = join(dir, 'blocked');
+  await mkdir(blockedRoot);
+  const blocked = join(blockedRoot, 'blocked.png');
+  const alias = join(root, 'alias.png');
+  const healthy = join(root, 'healthy.png');
+  await Promise.all([writeFile(blocked, png), writeFile(healthy, png), symlink(blocked, alias)]);
+  const resolvedRoot = await realpath(root);
+  const check = t.mock.fn((_file, args: string[], _options, callback) => {
+    if (args.at(-1) === root) queueMicrotask(() => callback(null, resolvedRoot));
+    return { kill };
+  });
+  const kill = t.mock.fn(() => true);
+  const opened = t.mock.fn(open);
+  const error = t.mock.method(console, 'error', () => {});
+  const images = createChatImages([blockedRoot, root], check, opened);
+  const refs = [blocked, alias, healthy].map(ref);
+  assert.deepEqual((await images.issue('bot', 'chat', refs)).map(image => image.name), ['healthy.png']);
+  assert.deepEqual((await images.issue('bot', 'chat', refs)).map(image => image.name), ['healthy.png']);
+  assert.equal(check.mock.callCount(), 2);
+  assert.deepEqual(kill.mock.calls.map(call => call.arguments), [['SIGKILL']]);
+  assert.equal(error.mock.callCount(), 1);
+  assert.ok(String(error.mock.calls[0].arguments[0]).includes(blockedRoot));
+  assert.ok(!String(error.mock.calls[0].arguments[0]).includes('blocked.png'));
+  assert.deepEqual(opened.mock.calls.map(call => call.arguments[0]), Array(2).fill(await realpath(healthy)));
+});
+
+test('起動の同期例外でそのフォルダだけを除外し、期限のタイマーを解除する', async t => {
+  const { dir, root } = await sandbox(t);
+  const blockedRoot = join(dir, 'blocked');
+  const blocked = join(blockedRoot, 'blocked.png');
+  const healthy = join(root, 'healthy.png');
+  await mkdir(blockedRoot);
+  await Promise.all([writeFile(blocked, png), writeFile(healthy, png)]);
+  const resolvedRoot = await realpath(root);
+  const error = t.mock.method(console, 'error', () => {});
+  const images = createChatImages([blockedRoot, root], (_file, args, _options, callback) => {
+    if (args.at(-1) === blockedRoot) throw new Error('ENOTDIR');
+    callback(null, resolvedRoot);
+    return { kill: () => true };
+  });
+  assert.deepEqual((await images.issue('bot', 'chat', [blocked, healthy].map(ref))).map(image => image.name), ['healthy.png']);
+  await delay(imageBudgetMs + 20);
+  assert.equal(error.mock.callCount(), 1);
+  assert.ok(String(error.mock.calls[0].arguments[0]).includes(blockedRoot));
+});
+
+test('確認結果が相対パスまたは改行つきの場合はフォルダを除外する', async t => {
+  const { dir, root } = await sandbox(t);
+  const newlineRoot = join(dir, 'newline\n');
+  const alias = join(dir, 'alias.png');
+  const file = join(root, 'relative.png');
+  await mkdir(newlineRoot);
+  const newlineFile = join(newlineRoot, 'newline.png');
+  await Promise.all([writeFile(file, png), writeFile(newlineFile, png), symlink(newlineFile, alias)]);
+  const resolvedRoot = await realpath(root);
+  const resolvedNewlineRoot = await realpath(newlineRoot);
+  const error = t.mock.method(console, 'error', () => {});
+  const images = createChatImages([root, newlineRoot], (_file, args, _options, callback) => {
+    callback(null, args.at(-1) === root ? relative(process.cwd(), resolvedRoot) : resolvedNewlineRoot);
+    return { kill: () => true };
+  });
+  assert.deepEqual(await images.issue('bot', 'chat', [file, alias].map(ref)), []);
+  assert.equal(error.mock.callCount(), 2);
+});
+
+test('実際の子プロセスで空の許可フォルダを確認し、存在しないフォルダは静かに除外する', async t => {
+  const { dir, root } = await sandbox(t);
+  const missing = join(dir, 'missing');
+  const ready = join(root, 'ready.png');
+  const error = t.mock.method(console, 'error', () => {});
+  const images = createChatImages([root, missing]);
+  await images.issue('bot', 'chat', [ref(ready)]);
+  await mkdir(missing);
+  const ignored = join(missing, 'ignored.png');
+  await Promise.all([writeFile(ready, png), writeFile(ignored, png)]);
+  assert.deepEqual((await images.issue('bot', 'chat', [ignored, ready].map(ref))).map(image => image.name), ['ready.png']);
+  assert.equal(error.mock.callCount(), 0);
+});
+
+test('1ファイルが読み取り不可でも同じフォルダの画像50枚を一度に発行できる', {
+  skip: process.getuid?.() === 0
+}, async t => {
+  const { root, images } = await sandbox(t);
+  const unreadable = join(root, 'unreadable.png');
+  const paths = Array.from({ length: 50 }, (_, index) => join(root, `${index}.png`));
+  await Promise.all([...paths, unreadable].map(path => writeFile(path, png)));
+  await chmod(unreadable, 0o000);
+  const issued = await images.issue('bot', 'chat', [unreadable, ...paths].map(ref), AbortSignal.timeout(2000));
+  assert.deepEqual(issued.map(image => image.name), paths.map(path => basename(path)));
 });
