@@ -78,12 +78,15 @@ data class ActiveWorker(val title: String, val tool: String? = null)
 sealed interface Entry {
     @Serializable
     @SerialName("message")
-    data class Message(val role: String, val text: String) : Entry
+    data class Message(val role: String, val text: String, val images: List<ChatImageRef> = emptyList()) : Entry
 
     @Serializable
     @SerialName("tool")
     data class Tool(val name: String, val state: String? = null) : Entry
 }
+
+@Serializable
+data class ChatImageRef(val id: String, val name: String, val alt: String? = null)
 
 @Serializable
 data class Items(val items: List<PendingItem>)
@@ -358,6 +361,14 @@ internal class OrcaApi(
     suspend fun chats(bot: String): Chats = get("bots", bot, "chats")
     suspend fun messages(bot: String, chatId: String): Messages =
         get("bots", bot, "chats", chatId, "messages", query = "limit" to "100")
+    suspend fun image(bot: String, chatId: String, id: String): ByteArray =
+        client.newCall(request("bots", bot, "chats", chatId, "images", id).build()).await { response ->
+            if (!response.isSuccessful) throw IOException("HTTP ${response.code}")
+            val source = response.body.source()
+            // Refuse a body that could not be decoded without risking the app's memory.
+            if (source.request(MAX_IMAGE_BYTES + 1)) throw IOException("Image too large")
+            source.buffer.readByteArray()
+        }
     suspend fun board(): BoardSnapshot? = try {
         get<BoardSnapshot>("board")
     } catch (failure: ApiFailure) {
@@ -544,7 +555,9 @@ internal fun writeResponseError(status: Int, body: String = ""): ApiError = when
     else -> ApiError.UNKNOWN_RESULT
 }
 
-private suspend fun Call.readBody(writeStatus: Int? = null, commands: Boolean = false): String = suspendCancellableCoroutine { continuation ->
+private const val MAX_IMAGE_BYTES = 40L * 1024 * 1024
+
+private suspend fun <T> Call.await(read: (Response) -> T): T = suspendCancellableCoroutine { continuation ->
     continuation.invokeOnCancellation { cancel() }
     enqueue(object : Callback {
         override fun onFailure(call: Call, e: IOException) {
@@ -553,27 +566,28 @@ private suspend fun Call.readBody(writeStatus: Int? = null, commands: Boolean = 
 
         override fun onResponse(call: Call, response: Response) {
             try {
-                val body = response.use {
-                    if (writeStatus != null && it.code != writeStatus) {
-                        val errorBody = if (it.code == 502) it.body.string() else ""
-                        throw ApiFailure(writeResponseError(it.code, errorBody))
-                    }
-                    if (writeStatus == null && !it.isSuccessful) {
-                        throw ApiFailure(when (it.code) {
-                            401 -> ApiError.UNAUTHORIZED
-                            404 -> ApiError.NOT_FOUND
-                            500 -> ApiError.TASKS
-                            502 -> ApiError.ORCA
-                            503 -> if (commands) ApiError.WRITE_UNAVAILABLE else ApiError.RESPONSE
-                            else -> ApiError.RESPONSE
-                        })
-                    }
-                    it.body.string()
-                }
-                continuation.resume(body)
+                continuation.resume(response.use(read))
             } catch (e: Exception) {
                 continuation.resumeWithException(e)
             }
         }
     })
+}
+
+private suspend fun Call.readBody(writeStatus: Int? = null, commands: Boolean = false): String = await {
+    if (writeStatus != null && it.code != writeStatus) {
+        val errorBody = if (it.code == 502) it.body.string() else ""
+        throw ApiFailure(writeResponseError(it.code, errorBody))
+    }
+    if (writeStatus == null && !it.isSuccessful) {
+        throw ApiFailure(when (it.code) {
+            401 -> ApiError.UNAUTHORIZED
+            404 -> ApiError.NOT_FOUND
+            500 -> ApiError.TASKS
+            502 -> ApiError.ORCA
+            503 -> if (commands) ApiError.WRITE_UNAVAILABLE else ApiError.RESPONSE
+            else -> ApiError.RESPONSE
+        })
+    }
+    it.body.string()
 }

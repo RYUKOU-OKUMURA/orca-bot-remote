@@ -114,4 +114,32 @@ class MessagePresentationTest {
 
         assertEquals(MessagePresentation(MessageKind.OTHER, "Bot", text), presentMessage("assistant", text))
     }
+
+    @Test
+    fun imagePlaceholderLinesAreDroppedOnlyWhenImagesAreShown() {
+        val text = "サムネイルを作りました。\n[image]\n  [image]  \n確認してください"
+
+        assertEquals(
+            MessagePresentation(MessageKind.OTHER, "Bot", "サムネイルを作りました。\n確認してください"),
+            presentMessage("assistant", text, hasImages = true),
+        )
+        assertEquals(MessagePresentation(MessageKind.OTHER, "Bot", text), presentMessage("assistant", text))
+    }
+
+    @Test
+    fun imageOnlyOwnerMessageLeavesEmptyBody() {
+        val text = "orcaTabId: structured-agent-session-1\n\n[image]\n[image]"
+
+        assertEquals(MessagePresentation(MessageKind.OWNER, "あなた", ""), presentMessage("user", text, hasImages = true))
+    }
+
+    @Test
+    fun inlineImageMentionInSentenceIsKept() {
+        val text = "[image]\n本文の [image] は消さない\n`[image]` も残す"
+
+        assertEquals(
+            MessagePresentation(MessageKind.OTHER, "Bot", "本文の [image] は消さない\n`[image]` も残す"),
+            presentMessage("assistant", text, hasImages = true),
+        )
+    }
 }
