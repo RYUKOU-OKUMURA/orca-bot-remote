@@ -49,6 +49,12 @@ Bot 一覧を受け取れたら、Android から同じ IP または MagicDNS 名
 
 標準出力は `~/Library/Logs/orca-bot-remote/access.log` に保存され、1リクエストにつきルートのテンプレート、HTTP ステータス、所要時間が1行で出ます。認証失敗時は `unauthenticated`、不明なルートは `unknown` と記録します。起動エラーは同じディレクトリの `error.log` に出ます。
 
+## ダウンロードフォルダのチャット画像
+
+`~/Downloads` の画像を配信するには、LaunchAgent から起動される Node.js に対する macOS のダウンロードフォルダの読み取り許可が必要です。「システム設定」→「プライバシーとセキュリティ」→「ファイルとフォルダ」で、該当する項目の「ダウンロード」へのアクセスを許可します。使用中の Node.js のパスは、設置済み plist の `ProgramArguments` の先頭で確認できます。[Apple のファイルアクセス権の説明](https://support.apple.com/ja-jp/guide/security/secddd1d86a6/web)
+
+アクセスが拒否されたか、ファイル操作が応答期限を超えた場合、サーバーはそのフォルダを画像配信の対象から外し、`error.log` にフォルダと理由を1行記録します。許可を変更した場合は LaunchAgent を再起動し、チャット履歴を再取得して画像が表示されることを確認してください。
+
 ## アプリの新しい版を置く
 
 Mac mini でリポジトリのルートから実行します。

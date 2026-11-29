@@ -1,16 +1,18 @@
 import assert from 'node:assert/strict';
 import childProcess, { fork, ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { open, realpath, stat } from 'node:fs/promises';
 import { Agent, request } from 'node:http';
 import { syncBuiltinESMExports } from 'node:module';
 import type { AddressInfo } from 'node:net';
 import { homedir, tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { after, before, beforeEach, test, type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { createChatImages } from '../src/chat-images.ts';
 import { readConfig } from '../src/config.ts';
 import { createApi } from '../src/http.ts';
 import { clearReadCache, createOrca, OrcaError } from '../src/orca.ts';
@@ -45,12 +47,13 @@ function recordOrcaCalls(t: TestContext) {
   return { bin, calls: () => readFileSync(`${bin}.calls`, 'utf8').trim().split('\n') };
 }
 
-async function listenApi(t: TestContext, summaryId?: string, bin = orcaBin, requestTimeoutMs?: number, write?: OrcaWrite) {
+async function listenApi(t: TestContext, summaryId?: string, bin = orcaBin, requestTimeoutMs?: number,
+  write?: OrcaWrite, chatImages?: ReturnType<typeof createChatImages>) {
   const config = readConfig({
     HOST: '100.113.115.59', TOKEN_FILE: join(tokenDir, 'token'),
     ORCA_BIN: bin, SUMMARY_AUTOMATION_ID: summaryId
   });
-  const server = createApi({ ...config, write, tasksFile: join(tokenDir, 'missing', 'tasks.json') }, requestTimeoutMs);
+  const server = createApi({ ...config, write, chatImages, tasksFile: join(tokenDir, 'missing', 'tasks.json') }, requestTimeoutMs);
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(async () => {
@@ -404,6 +407,69 @@ test('本文の画像はアシスタントの発言から抽出し、ユーザ�
   assert.deepEqual(history.entries.map((entry: { images?: { name: string }[] }) =>
     entry.images?.map(image => image.name)), [undefined, ['画像.png'], ['添付.png'], undefined]);
 });
+
+for (const firstAccess of ['messages', 'download']) {
+  test(`画像の open が停止しても履歴と配信は応答する (${firstAccess})`, async t => {
+    const blockedRoot = realpathSync(mkdtempSync(join(tokenDir, 'blocked-')));
+    const blocked = join(blockedRoot, 'blocked.png');
+    const { bin, path, png } = imageHistoryFixture(t, path => [
+      { kind: 'message', role: 'assistant', text: `\`${blocked}\``, refs: [] },
+      { kind: 'message', role: 'assistant', text: `\`${blocked}\``, refs: [] },
+      { kind: 'message', role: 'assistant', text: `\`${path}\``, refs: [] }
+    ]);
+    writeFileSync(blocked, png);
+    let hang = false;
+    let touches = 0;
+    let openAttempts = 0;
+    const chatImages = createChatImages([blockedRoot, dirname(path)], {
+      realpath: file => {
+        if (file === blockedRoot || file === blocked) touches++;
+        return realpath(file);
+      },
+      stat,
+      open: (file, flags) => {
+        if (hang && file === blocked) {
+          openAttempts++;
+          return new Promise(() => {});
+        }
+        return open(file, flags);
+      }
+    });
+    const server = await listenApi(t, undefined, bin, undefined, fakeWrite([]), chatImages);
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const get = (route: string) => fetch(base + route, {
+      headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(3000)
+    });
+
+    const getMessages = async () => {
+      const response = await get(messages);
+      assert.equal(response.status, 200);
+      return (await response.json()).entries;
+    };
+    const download = async (id: string) => get(messages.replace('/messages', `/images/${id}`));
+    if (firstAccess === 'download') {
+      const [entry] = await getMessages();
+      hang = true;
+      const id = entry.images[0].id;
+      assert.deepEqual(await Promise.all([download(id), download(id)]).then(responses => responses.map(r => r.status)),
+        [404, 404]);
+    }
+    hang = true;
+    const [entries] = await Promise.all([getMessages(), getMessages()]);
+    assert.equal(entries[0].images, undefined);
+    assert.equal(entries[1].images, undefined);
+    assert.ok(entries[0].text.includes(blocked));
+    assert.equal(openAttempts, 1);
+    const previous = touches;
+    const start = performance.now();
+    assert.deepEqual(await getMessages(), entries);
+    assert.ok(performance.now() - start < 800);
+    assert.equal(touches, previous);
+    const healthy = await download(entries[2].images[0].id);
+    assert.equal(healthy.status, 200);
+    assert.deepEqual(Buffer.from(await healthy.arrayBuffer()), png);
+  });
+}
 
 test('画像 ID は更新時刻とサイズで変わり、更新前の ID では取得できない', async t => {
   const { path, png, bin } = imageHistoryFixture(t);

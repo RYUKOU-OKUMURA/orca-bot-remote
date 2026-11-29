@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { readdir, readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { textImageRefs, type ChatImage, type createChatImages } from './chat-images.ts';
+import { imageBudgetMs, textImageRefs, type ChatImage, type createChatImages } from './chat-images.ts';
 import type { OrcaWrite } from './orca-write.ts';
 
 const maxOutputBytes = 4 * 1024 * 1024;
@@ -485,6 +485,7 @@ export function createOrca(orcaBin: string, summaryId: string | undefined, signa
       const matched = suffix.every(({ role, text }, index) =>
         role === messages[offset + index].role && text === messages[offset + index].text);
 
+      const imageBudget = AbortSignal.timeout(imageBudgetMs);
       const result: Entry[] = [];
       let index = 0;
       for (const entry of entries) {
@@ -493,11 +494,14 @@ export function createOrca(orcaBin: string, summaryId: string | undefined, signa
         const refs = matched ? suffix[index - offset]?.refs ?? [] : [];
         index++;
         const textRefs = entry.role === 'assistant' ? textImageRefs(entry.text) : [];
-        const found = await images.issue(bot.name, chatId, [...textRefs, ...refs]);
+        const found = await images.issue(bot.name, chatId, [...textRefs, ...refs], imageBudget).catch(() => []);
         result.push({
           kind: entry.kind, role: entry.role, text: entry.text,
           ...(found.length ? { images: found } : {})
         });
+      }
+      if (imageBudget.aborted) {
+        for (const entry of result) if (entry.kind === 'message') delete entry.images;
       }
       return { state: state ?? null, activeWorkers: workers, entries: result };
     },
