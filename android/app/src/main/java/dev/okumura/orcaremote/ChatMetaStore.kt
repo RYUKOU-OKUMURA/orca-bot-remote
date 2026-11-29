@@ -90,23 +90,20 @@ internal class ChatMetaStore(
 
     fun archived(bot: String, chat: Chat) = meta(bot).archived[chat.id]?.let { (chat.lastActivityAt ?: 0) <= it } == true
 
-    /**
-     * Archives the archivable chats: unpins them and marks them read up to the newest known activity.
-     * A row older than an unread activity the store already saw is skipped, so unseen news is never hidden.
-     */
+    /** A row older than activity the store already saw is stale, so it never archives (or counts toward cleanup). */
+    private fun canArchive(bot: String, chat: Chat) = chat.archivable() && !archived(bot, chat) &&
+        (meta(bot).activity[chat.id] ?: 0) <= (chat.lastActivityAt ?: 0)
+
+    /** Archives the archivable chats: unpins them and marks them read. */
     fun archive(bot: String, chats: List<Chat>): ArchiveUndo? {
         val old = meta(bot)
-        val known = chats.filter { it.archivable() && !archived(bot, it) }.mapNotNull { chat ->
-            val shown = chat.lastActivityAt ?: 0
-            val seen = old.activity[chat.id] ?: 0
-            if (seen > shown && seen > (old.read[chat.id] ?: 0)) null else chat.id to maxOf(shown, seen)
-        }.toMap()
-        if (known.isEmpty()) return null
-        val ids = known.keys
+        val targets = chats.filter { canArchive(bot, it) }
+        if (targets.isEmpty()) return null
+        val ids = targets.map { it.id }.toSet()
         save(bot, old.copy(
-            archived = old.archived + known,
+            archived = old.archived + targets.associate { it.id to (it.lastActivityAt ?: 0) },
             pins = old.pins - ids,
-            read = old.read + known.mapValues { (id, at) -> maxOf(old.read[id] ?: 0, at) },
+            read = old.read + targets.associate { it.id to maxOf(old.read[it.id] ?: 0, it.lastActivityAt ?: 0) },
         ))
         return ArchiveUndo(bot, ids, old.pins intersect ids, old.read.filterKeys(ids::contains))
     }
@@ -129,7 +126,7 @@ internal class ChatMetaStore(
 
     /** Bulk cleanup never touches unread or pinned chats; [before] limits it to activity at or before that time. */
     fun cleanupTargets(bot: String, chats: List<Chat>, before: Long? = null) = chats.filter {
-        it.archivable() && !archived(bot, it) && !unread(bot, it) && !pinned(bot, it.id) &&
+        canArchive(bot, it) && !unread(bot, it) && !pinned(bot, it.id) &&
             (before == null || it.lastActivityAt?.let { at -> at <= before } == true)
     }
 

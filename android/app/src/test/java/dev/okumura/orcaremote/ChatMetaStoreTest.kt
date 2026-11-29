@@ -236,14 +236,37 @@ class ChatMetaStoreTest {
         assertTrue(meta.unread("B", b.copy(lastActivityAt = 30)))
     }
 
-    @Test fun staleRowArchivesUpToActivityAlreadyReadFromNotification() {
-        val meta = listed(a, b)
+    @Test fun staleRowDoesNotArchiveEvenWhenNewerActivityWasReadFromNotification() {
+        val saved = mutableMapOf<String, BotMeta>()
+        val meta = ChatMetaStore(saved) { k, v -> saved[k] = v }
+        meta.observeBots(listOf(bot))
+        meta.observeChats("B", listOf(a, b))
+        meta.togglePin("B", "b")
         meta.markNotificationRead("B", "b", 30)
-        assertNotNull(meta.archive("B", listOf(b)))
-        val latest = b.copy(lastActivityAt = 30)
-        meta.observeChats("B", listOf(a, latest))
-        assertTrue(meta.archived("B", latest))
-        assertFalse(meta.unread("B", latest))
+        val before = saved.getValue("B")
+        assertNull(meta.archive("B", listOf(b)))
+        assertEquals(before, saved.getValue("B"))
+    }
+
+    @Test fun notificationReplyKeepsEightDayOldRowOutOfCleanup() {
+        val old = Chat("o", home = false, lastActivityAt = now - 8 * DayMillis)
+        val meta = listed(a, old)
+        meta.markRead("B", "o", old.lastActivityAt!!)
+        assertEquals(listOf(old), meta.cleanupTargets("B", listOf(a, old), now - 7 * DayMillis))
+        meta.markNotificationRead("B", "o", now)
+        assertEquals(emptyList<Chat>(), meta.cleanupTargets("B", listOf(a, old), now - 7 * DayMillis))
+        assertNull(meta.archive("B", listOf(old)))
+    }
+
+    @Test fun cleanupTargetsAllArchive() {
+        val c = Chat("c", home = false, lastActivityAt = 30)
+        val d = Chat("d", home = false, lastActivityAt = 40)
+        val meta = listed(a, b, c, d)
+        listOf(b, c, d).forEach { meta.markRead("B", it.id, it.lastActivityAt!!) }
+        meta.markNotificationRead("B", "d", 50)
+        val targets = meta.cleanupTargets("B", listOf(a, b, c, d))
+        assertEquals(listOf(b, c), targets)
+        assertEquals(targets.map { it.id }.toSet(), meta.archive("B", targets)!!.ids)
     }
 
     @Test fun undoKeepsReadOfChatThatCameBackAndWasReadAgain() {
