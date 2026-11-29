@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import { chmod, mkdir, mkdtemp, open, realpath, rm, symlink, truncate, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
-import { basename, join } from 'node:path';
+import { basename, join, relative } from 'node:path';
 import { test, type TestContext } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { maxUploadBytes } from '../src/attachments.ts';
-import { createChatImages, textImageRefs } from '../src/chat-images.ts';
+import { createChatImages, imageBudgetMs, textImageRefs } from '../src/chat-images.ts';
 
 const png = Buffer.from('89504e470d0a1a0a', 'hex');
 const ref = (path: string) => ({ path, alt: null });
@@ -153,6 +154,45 @@ test('起動時の確認が止まったフォルダを除外し、外からの�
   assert.ok(String(error.mock.calls[0].arguments[0]).includes(blockedRoot));
   assert.ok(!String(error.mock.calls[0].arguments[0]).includes('blocked.png'));
   assert.deepEqual(opened.mock.calls.map(call => call.arguments[0]), Array(2).fill(await realpath(healthy)));
+});
+
+test('起動の同期例外でそのフォルダだけを除外し、期限のタイマーを解除する', async t => {
+  const { dir, root } = await sandbox(t);
+  const blockedRoot = join(dir, 'blocked');
+  const blocked = join(blockedRoot, 'blocked.png');
+  const healthy = join(root, 'healthy.png');
+  await mkdir(blockedRoot);
+  await Promise.all([writeFile(blocked, png), writeFile(healthy, png)]);
+  const resolvedRoot = await realpath(root);
+  const error = t.mock.method(console, 'error', () => {});
+  const images = createChatImages([blockedRoot, root], (_file, args, _options, callback) => {
+    if (args.at(-1) === blockedRoot) throw new Error('ENOTDIR');
+    callback(null, resolvedRoot);
+    return { kill: () => true };
+  });
+  assert.deepEqual((await images.issue('bot', 'chat', [blocked, healthy].map(ref))).map(image => image.name), ['healthy.png']);
+  await delay(imageBudgetMs + 20);
+  assert.equal(error.mock.callCount(), 1);
+  assert.ok(String(error.mock.calls[0].arguments[0]).includes(blockedRoot));
+});
+
+test('確認結果が相対パスまたは改行つきの場合はフォルダを除外する', async t => {
+  const { dir, root } = await sandbox(t);
+  const newlineRoot = join(dir, 'newline\n');
+  const alias = join(dir, 'alias.png');
+  const file = join(root, 'relative.png');
+  await mkdir(newlineRoot);
+  const newlineFile = join(newlineRoot, 'newline.png');
+  await Promise.all([writeFile(file, png), writeFile(newlineFile, png), symlink(newlineFile, alias)]);
+  const resolvedRoot = await realpath(root);
+  const resolvedNewlineRoot = await realpath(newlineRoot);
+  const error = t.mock.method(console, 'error', () => {});
+  const images = createChatImages([root, newlineRoot], (_file, args, _options, callback) => {
+    callback(null, args.at(-1) === root ? relative(process.cwd(), resolvedRoot) : resolvedNewlineRoot);
+    return { kill: () => true };
+  });
+  assert.deepEqual(await images.issue('bot', 'chat', [file, alias].map(ref)), []);
+  assert.equal(error.mock.callCount(), 2);
 });
 
 test('実際の子プロセスで空の許可フォルダを確認し、存在しないフォルダは静かに除外する', async t => {

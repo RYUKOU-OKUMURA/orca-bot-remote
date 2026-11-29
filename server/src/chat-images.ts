@@ -95,19 +95,27 @@ function readableRoot(root: string, runProbe: RunProbe): Promise<string | null> 
       console.error(`チャット画像の許可フォルダを除外しました (${root}) ${reason}`);
       resolve(null);
     };
+    let child: ReturnType<RunProbe>;
     let timedOut = false;
     const timer = setTimeout(() => {
       timedOut = true;
       child.kill('SIGKILL');
       exclude('応答期限切れ');
     }, imageBudgetMs);
-    const child = runProbe(process.execPath, ['--input-type=module', '-e', probeScript, '--', root],
-      { encoding: 'utf8' }, (error, stdout) => {
-        if (timedOut) return;
-        clearTimeout(timer);
-        if (error) exclude('読み取り失敗');
-        else resolve(stdout || null);
-      });
+    try {
+      child = runProbe(process.execPath, ['--input-type=module', '-e', probeScript, '--', root],
+        { encoding: 'utf8' }, (error, stdout) => {
+          if (timedOut) return;
+          clearTimeout(timer);
+          if (error) exclude('読み取り失敗');
+          else if (!stdout) resolve(null);
+          else if (isAbsolute(stdout) && !/\p{Cc}/u.test(stdout)) resolve(stdout);
+          else exclude('確認結果のパスが無効');
+        });
+    } catch {
+      clearTimeout(timer);
+      exclude('確認プロセスの起動失敗');
+    }
   });
 }
 
