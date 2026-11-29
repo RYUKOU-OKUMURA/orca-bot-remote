@@ -46,6 +46,13 @@ internal fun sampleSize(width: Int, height: Int, maxWidth: Int, maxHeight: Int):
     return sample
 }
 
+/** How far a zoomed image may move on each axis: half its fitted, scaled size beyond the box, else 0. */
+internal fun panLimit(imageWidth: Int, imageHeight: Int, boxWidth: Int, boxHeight: Int, scale: Float): Pair<Float, Float> {
+    val fit = minOf(boxWidth.toFloat() / imageWidth.coerceAtLeast(1), boxHeight.toFloat() / imageHeight.coerceAtLeast(1))
+    fun limit(image: Int, box: Int) = ((image * fit * scale - box) / 2).coerceAtLeast(0f)
+    return limit(imageWidth, boxWidth) to limit(imageHeight, boxHeight)
+}
+
 internal fun imageCacheBytes(maxMemory: Long): Int = (maxMemory / 8).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
 
 private val inlineCache = object : LruCache<String, Bitmap>(imageCacheBytes(Runtime.getRuntime().maxMemory())) {
@@ -138,11 +145,11 @@ internal fun ImageViewer(image: ChatImageRef, fetch: ImageFetcher, close: () -> 
                         shown.asImageBitmap(),
                         contentDescription = image.label,
                         modifier = Modifier.fillMaxSize()
-                            .pointerInput(image.id) {
+                            .pointerInput(image.id, shown.width, shown.height) {
                                 detectTransformGestures { _, pan, zoom, _ ->
                                     scale = (scale * zoom).coerceIn(1f, MaxZoom)
-                                    val limitX = width * (scale - 1) / 2
-                                    val limitY = height * (scale - 1) / 2
+                                    // Zooming out also pulls the offset back inside the smaller limit.
+                                    val (limitX, limitY) = panLimit(shown.width, shown.height, width, height, scale)
                                     offset = Offset(
                                         (offset.x + pan.x).coerceIn(-limitX, limitX),
                                         (offset.y + pan.y).coerceIn(-limitY, limitY),
