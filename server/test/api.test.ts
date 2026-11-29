@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import childProcess, { fork, ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { Agent, request } from 'node:http';
 import { syncBuiltinESMExports } from 'node:module';
 import type { AddressInfo } from 'node:net';
@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { after, before, beforeEach, test, type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { readConfig } from '../src/config.ts';
 import { createApi } from '../src/http.ts';
 import { clearReadCache, createOrca, OrcaError } from '../src/orca.ts';
@@ -306,7 +306,9 @@ test('閉じたチャットのメッセージとツールも元の順序と契�
   ] });
 });
 
-function imageHistoryFixture(t: TestContext) {
+type HistoryFixtureMessage = { kind: 'message'; role: string; text: string };
+
+function imageHistoryFixture(t: TestContext, messagesFor?: (path: string) => HistoryFixtureMessage[]) {
   const cache = join(homedir(), '.cache');
   mkdirSync(cache, { recursive: true });
   const dir = mkdtempSync(join(cache, 'orca-chat-images-test-'));
@@ -315,7 +317,7 @@ function imageHistoryFixture(t: TestContext) {
   const path = join(dir, '画像.png');
   const bin = join(dir, 'orca');
   const text = `画像はこちらです\n[image]\n\`${path}\``;
-  const entries = [
+  const entries: (HistoryFixtureMessage | { kind: 'tool'; name: string; state: string })[] = messagesFor?.(path) ?? [
     { kind: 'message', role: 'user', text: '質問' },
     { kind: 'tool', name: 'Read', state: 'done' },
     { kind: 'message', role: 'assistant', text }
@@ -373,6 +375,71 @@ test('画像の取得は認証と Bot・チャットの一致を要求し、配�
   rmSync(path);
   symlinkSync(outside, path);
   assert.equal((await fetch(base + imageUrl, { headers })).status, 404);
+});
+
+test('本文の画像はアシスタントの発言から抽出し、ユーザーの構造化添付も返す', async t => {
+  const { bin, path, png, entries } = imageHistoryFixture(t, path => {
+    const text = `![画像](${path})\n[画像](${pathToFileURL(path).href})\n\`${path}\``;
+    return [
+      { kind: 'message', role: 'user', text },
+      { kind: 'message', role: 'assistant', text },
+      { kind: 'message', role: 'user', text: text + '\n[image]' },
+      { kind: 'message', role: 'system', text }
+    ];
+  });
+  const attachment = path.replace('画像.png', '添付.png');
+  writeFileSync(attachment, png);
+  const availableHistory = entries.filter(entry => entry.kind === 'message').map(({ role, text }) => ({
+    role, text, refs: text.includes('[image]') ? [{ path: attachment, alt: 'スクショ' }] : []
+  }));
+  const server = await listenApi(t, undefined, bin, undefined, {
+    ...fakeWrite([]),
+    async history() { return availableHistory; }
+  });
+  const response = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}${messages}`, {
+    headers: { Authorization: `Bearer ${token}` }
+  });
+  assert.equal(response.status, 200);
+  const history = await response.json();
+  assert.deepEqual(history.entries.map((entry: { images?: { name: string }[] }) =>
+    entry.images?.map(image => image.name)), [undefined, ['画像.png'], ['添付.png'], undefined]);
+});
+
+test('画像 ID は更新時刻とサイズで変わり、更新前の ID では取得できない', async t => {
+  const { path, png, bin } = imageHistoryFixture(t);
+  const server = await listenApi(t, undefined, bin, undefined, fakeWrite([]));
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const headers = { Authorization: `Bearer ${token}` };
+  const getId = async () => {
+    const response = await fetch(base + messages, { headers });
+    assert.equal(response.status, 200);
+    return (await response.json()).entries[2].images[0].id;
+  };
+  const download = (id: string) => fetch(base + messages.replace('/messages', `/images/${id}`), { headers });
+
+  const firstTime = new Date('2026-01-01T00:00:00Z');
+  const secondTime = new Date('2026-01-01T00:00:01Z');
+  writeFileSync(path, Buffer.concat([png, Buffer.from('a')]));
+  utimesSync(path, firstTime, firstTime);
+  const first = await getId();
+  assert.equal(await getId(), first);
+
+  writeFileSync(path, Buffer.concat([png, Buffer.from('b')]));
+  utimesSync(path, secondTime, secondTime);
+  assert.equal((await download(first)).status, 404);
+  const second = await getId();
+  assert.notEqual(second, first);
+  assert.equal(await getId(), second);
+
+  const updated = Buffer.concat([png, Buffer.from('bc')]);
+  writeFileSync(path, updated);
+  utimesSync(path, secondTime, secondTime);
+  assert.equal((await download(second)).status, 404);
+  const third = await getId();
+  assert.notEqual(third, second);
+  const response = await download(third);
+  assert.equal(response.status, 200);
+  assert.deepEqual(Buffer.from(await response.arrayBuffer()), updated);
 });
 
 for (const status of ['取得失敗', '照合不一致']) {

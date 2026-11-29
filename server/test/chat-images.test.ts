@@ -47,6 +47,38 @@ test('生パス、相対パス、外部 URL、通常のリンク、SVG、トラ�
   ].join('\n')), []);
 });
 
+test('コードフェンス内の画像構文を除き、閉じた後の画像だけ抽出する', () => {
+  const lines = [
+    '![公開](/tmp/first.png)',
+    '   ````md',
+    '![例](/tmp/example.png)',
+    '[例](file:///tmp/example.jpg)',
+    '`/tmp/example.webp`',
+    '```',
+    '`/tmp/still-fenced.png`',
+    '   `````',
+    '`/tmp/second.png`',
+    '~~~',
+    '![例](/tmp/tilde.png)',
+    '~~~',
+    '[公開](file:///tmp/third.jpg)',
+    '```md',
+    '![例](/tmp/unclosed.png)'
+  ];
+  assert.deepEqual(textImageRefs(lines.join('\r\n')), [
+    { path: '/tmp/first.png', alt: '公開' }, ref('/tmp/second.png'), { path: '/tmp/third.jpg', alt: '公開' }
+  ]);
+});
+
+test('開き角括弧が大量に続く本文を100ms未満で処理する', () => {
+  for (const text of ['['.repeat(100_000), '!['.repeat(50_000)]) {
+    const start = performance.now();
+    assert.deepEqual(textImageRefs(text), []);
+    const elapsed = performance.now() - start;
+    assert.ok(elapsed < 100, `画像抽出に ${elapsed} ms かかった`);
+  }
+});
+
 test('許可ルートと画像を realpath で解決し、同じファイルをメッセージ内で1件にまとめる', async t => {
   const { dir, root } = await sandbox(t);
   const file = join(root, '画像.png');

@@ -30,13 +30,13 @@
 
 `GET /api/bots/{botName}/chats/{chatId}/messages` は、配信できる画像があるメッセージに `images` を追加します。各画像の `name` はファイル名、`alt` は Markdown 画像の代替文字、リンクの表示文字、または添付の代替文字です。代替文字が無ければ `null` です。同じメッセージに同じ実体ファイルが複数回出ても1件にまとめます。
 
-- 本文にある Markdown 画像（絶対パス、`~/`、ローカルの `file://`）、ローカルの `file://` 画像への Markdown リンク、バッククォート付きの絶対パスや `~/` パスを対象にします。Markdown のパスの URL エンコードは復号します。
-- Orca が本文に `[image]` を表示する場合は、ペアリング接続の履歴を照合して構造化された画像添付も取得します。ペアリングが無い場合や取得・照合に失敗した場合も、本文と本文由来の画像は返ります。
+- アシスタントの発言本文にある Markdown 画像（絶対パス、`~/`、ローカルの `file://`）、ローカルの `file://` 画像への Markdown リンク、バッククォート付きの絶対パスや `~/` パスを対象にします。Markdown のパスの URL エンコードは復号します。コードフェンス内は抽出対象から外します。
+- Orca が本文に `[image]` を表示する場合は、ペアリング接続の履歴を照合して、ユーザーとアシスタントの構造化された画像添付を取得します。ペアリングが無い場合や取得・照合に失敗した場合も、本文と本文由来の画像は返ります。
 - ファイルの実体は、`~/Library/Application Support/orca/agent-session-attachments`、`~/Library/Application Support/orca/chat-scratch`、`~/.orca/bots`、`~/.cache`、`~/Downloads`、`~/.gemini/antigravity-cli/brain`、`~/Obsidian Vault` のいずれかの配下にある必要があります。拡張子と先頭のバイト列でラスター画像と確認できる、20 MiB 以下の通常ファイルを配信します。SVG は対象外です。
 
 `GET /api/bots/{botName}/chats/{chatId}/images/{id}` は Bearer 認証後に画像をストリームで返します。成功時は 200 で `Content-Type` は `image/png`、`image/jpeg`、`image/gif`、`image/webp`、`image/bmp`、`image/heic`、`image/heif`、`image/avif` のいずれかです。`X-Content-Type-Options: nosniff` と `Cache-Control: private, max-age=3600` が付きます。
 
-`id` は小文字の16進数32桁です。Bot・チャット・画像の実体パスからサーバー起動ごとの秘密鍵を使って発行します。登録はメモリ内に最大2,000件保持し、上限を超えると登録が古いものから破棄します。未知の ID、別の Bot やチャットで発行された ID、配信時のファイル検査に通らない画像は 404 です。再起動後は履歴から ID を取得し直してください。
+`id` は小文字の16進数32桁です。Bot・チャット・画像の実体パス・更新時刻・ファイルサイズから、サーバー起動ごとの秘密鍵を使って発行します。画像の更新時刻やサイズが変わると新しい ID になり、古い ID での取得は 404 になります。登録はメモリ内に最大2,000件保持し、上限を超えると登録が古いものから破棄します。未知の ID、別の Bot やチャットで発行された ID、配信時のファイル検査に通らない画像は 404 です。再起動後は履歴から ID を取得し直してください。
 
 ### 秘書ボード
 

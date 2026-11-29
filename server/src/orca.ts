@@ -492,7 +492,8 @@ export function createOrca(orcaBin: string, summaryId: string | undefined, signa
         if (entry.kind !== 'message') continue;
         const refs = matched ? suffix[index - offset]?.refs ?? [] : [];
         index++;
-        const found = await images.issue(bot.name, chatId, [...textImageRefs(entry.text), ...refs]);
+        const textRefs = entry.role === 'assistant' ? textImageRefs(entry.text) : [];
+        const found = await images.issue(bot.name, chatId, [...textRefs, ...refs]);
         result.push({
           kind: entry.kind, role: entry.role, text: entry.text,
           ...(found.length ? { images: found } : {})

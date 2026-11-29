@@ -10,6 +10,7 @@ import { attachmentStore, maxUploadBytes, rasterExtensionType, rasterHeaderType 
 export type ImageRef = { path: string; alt: string | null };
 export type ChatImage = { id: string; name: string; alt: string | null };
 type Registered = { bot: string; chat: string; realPath: string };
+type ImageVersion = { realPath: string; mtimeMs: number; size: number };
 
 const key = randomBytes(32);
 const maxRegistered = 2_000;
@@ -37,17 +38,33 @@ function localPath(value: string, decode: boolean) {
 export function textImageRefs(text: string): ImageRef[] {
   const refs: ImageRef[] = [];
   // Match inline code as a unit so a Markdown example inside it cannot become a link.
-  const tokens = /(?<![\\`])(`+)([^`\r\n]+)\1(?!`)|(?<!\\)(!?)\[([^\]\r\n]*)\]\((?:<([^>\r\n]+)>|((?:[^()\r\n]|\([^()\r\n]*\))+?))(?:[ \t]+(?:"[^"\r\n]*"|'[^'\r\n]*'))?[ \t]*\)/g;
-  for (const [, ticks, code, image, label, angle, destination] of text.matchAll(tokens)) {
-    if (ticks && ticks.length > 2) continue;
-    const target = ticks ? code.trim() : (angle ?? destination).trim();
-    const fileUrl = /^file:\/\//i.test(target);
-    if (ticks ? fileUrl : !image && !fileUrl) continue;
-    const literal = ticks ? localPath(target, false) : null;
-    const path = literal && rasterExtensionType(literal) ? literal : localPath(target, true);
-    if (path && rasterExtensionType(path)) refs.push({ path, alt: ticks ? null : label || null });
+  const tokens = /(?<![\\`])(`+)([^`\r\n]+)\1(?!`)|(?<!\\)(!?)\[([^\[\]\r\n]{0,1000})\]\((?:<([^>\r\n]+)>|((?:[^()\r\n]|\([^()\r\n]*\))+?))(?:[ \t]+(?:"[^"\r\n]*"|'[^'\r\n]*'))?[ \t]*\)/g;
+  let fence: string | undefined;
+  for (const line of text.split(/\r\n?|\n/)) {
+    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (fence) {
+      if (marker?.[1].startsWith(fence) && !marker[2].trim()) fence = undefined;
+      continue;
+    }
+    if (marker && (marker[1][0] === '~' || !marker[2].includes('`'))) {
+      fence = marker[1];
+      continue;
+    }
+    for (const [, ticks, code, image, label, angle, destination] of line.matchAll(tokens)) {
+      if (ticks && ticks.length > 2) continue;
+      const target = ticks ? code.trim() : (angle ?? destination).trim();
+      const fileUrl = /^file:\/\//i.test(target);
+      if (ticks ? fileUrl : !image && !fileUrl) continue;
+      const literal = ticks ? localPath(target, false) : null;
+      const path = literal && rasterExtensionType(literal) ? literal : localPath(target, true);
+      if (path && rasterExtensionType(path)) refs.push({ path, alt: ticks ? null : label || null });
+    }
   }
   return refs;
+}
+
+function imageId(bot: string, chat: string, { realPath, mtimeMs, size }: ImageVersion) {
+  return createHmac('sha256', key).update(JSON.stringify([bot, chat, realPath, mtimeMs, size])).digest('hex').slice(0, 32);
 }
 
 function inside(root: string, file: string) {
@@ -81,7 +98,7 @@ export function createChatImages(roots = allowedRoots) {
       const { bytesRead } = await file.read(header, 0, header.length, 0);
       const type = rasterHeaderType(header.subarray(0, bytesRead));
       if (!type || (type !== expected && !(type === 'image/heif' && expected === 'image/heic'))) return null;
-      const result = { file, realPath, type, size: opened.size };
+      const result = { file, realPath, type, mtimeMs: opened.mtimeMs, size: opened.size };
       file = undefined;
       return result;
     } catch {
@@ -102,17 +119,17 @@ export function createChatImages(roots = allowedRoots) {
         if (!checked) continue;
         await checked.file.close().catch(() => {});
         const { realPath } = checked;
-        const id = createHmac('sha256', key).update(JSON.stringify([bot, chat, realPath])).digest('hex').slice(0, 32);
-        const previous = images.get(id);
+        const previous = images.get(realPath);
         if (previous) {
           previous.alt ??= ref.alt;
           continue;
         }
+        const id = imageId(bot, chat, checked);
         if (!registered.has(id)) {
           registered.set(id, { bot, chat, realPath });
           if (registered.size > maxRegistered) registered.delete(registered.keys().next().value!);
         }
-        images.set(id, { id, name: basename(realPath), alt: ref.alt });
+        images.set(realPath, { id, name: basename(realPath), alt: ref.alt });
       }
       return [...images.values()];
     },
@@ -124,7 +141,7 @@ export function createChatImages(roots = allowedRoots) {
       if (!checked) return false;
       const { file, size, type, realPath } = checked;
       try {
-        if (realPath !== entry.realPath || response.destroyed) return false;
+        if (realPath !== entry.realPath || id !== imageId(bot, chat, checked) || response.destroyed) return false;
         response.writeHead(200, {
           'Content-Type': type,
           'Content-Length': size,
