@@ -90,28 +90,35 @@ internal class ChatMetaStore(
 
     fun archived(bot: String, chat: Chat) = meta(bot).archived[chat.id]?.let { (chat.lastActivityAt ?: 0) <= it } == true
 
-    /** Archives the archivable chats: unpins them and marks them read. */
+    /**
+     * Archives the archivable chats: unpins them and marks them read up to the newest known activity.
+     * A row older than an unread activity the store already saw is skipped, so unseen news is never hidden.
+     */
     fun archive(bot: String, chats: List<Chat>): ArchiveUndo? {
         val old = meta(bot)
-        val targets = chats.filter { it.archivable() && !archived(bot, it) }
-        if (targets.isEmpty()) return null
-        val ids = targets.map { it.id }.toSet()
+        val known = chats.filter { it.archivable() && !archived(bot, it) }.mapNotNull { chat ->
+            val shown = chat.lastActivityAt ?: 0
+            val seen = old.activity[chat.id] ?: 0
+            if (seen > shown && seen > (old.read[chat.id] ?: 0)) null else chat.id to maxOf(shown, seen)
+        }.toMap()
+        if (known.isEmpty()) return null
+        val ids = known.keys
         save(bot, old.copy(
-            archived = old.archived + targets.associate { it.id to (it.lastActivityAt ?: 0) },
+            archived = old.archived + known,
             pins = old.pins - ids,
-            read = old.read + targets.associate {
-                it.id to maxOf(old.read[it.id] ?: 0, old.activity[it.id] ?: 0, it.lastActivityAt ?: 0)
-            },
+            read = old.read + known.mapValues { (id, at) -> maxOf(old.read[id] ?: 0, at) },
         ))
         return ArchiveUndo(bot, ids, old.pins intersect ids, old.read.filterKeys(ids::contains))
     }
 
+    /** Puts back only the chats that are still archived; ones that came back or vanished keep their current state. */
     fun undo(change: ArchiveUndo) {
         val old = meta(change.bot)
+        val ids = change.ids intersect old.archived.keys
         save(change.bot, old.copy(
-            archived = old.archived - change.ids,
-            pins = old.pins + change.pins,
-            read = old.read - change.ids + change.read,
+            archived = old.archived - ids,
+            pins = old.pins + (change.pins intersect ids),
+            read = old.read - ids + change.read.filterKeys(ids::contains),
         ))
     }
 

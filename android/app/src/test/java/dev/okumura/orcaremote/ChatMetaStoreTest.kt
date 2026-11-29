@@ -226,4 +226,66 @@ class ChatMetaStoreTest {
         val archived = BotMeta(archived = mapOf("b" to 20L))
         assertEquals(archived, restoreBotMeta(apiJson.encodeToString(archived)))
     }
+
+    @Test fun staleRowDoesNotArchiveUnseenNewerActivity() {
+        val meta = listed(a, b)
+        meta.markRead("B", "b", 20)
+        meta.observeChats("B", listOf(a, b.copy(lastActivityAt = 30)))
+        assertNull(meta.archive("B", listOf(b)))
+        assertFalse(meta.archived("B", b))
+        assertTrue(meta.unread("B", b.copy(lastActivityAt = 30)))
+    }
+
+    @Test fun staleRowArchivesUpToActivityAlreadyReadFromNotification() {
+        val meta = listed(a, b)
+        meta.markNotificationRead("B", "b", 30)
+        assertNotNull(meta.archive("B", listOf(b)))
+        val latest = b.copy(lastActivityAt = 30)
+        meta.observeChats("B", listOf(a, latest))
+        assertTrue(meta.archived("B", latest))
+        assertFalse(meta.unread("B", latest))
+    }
+
+    @Test fun undoKeepsReadOfChatThatCameBackAndWasReadAgain() {
+        val saved = mutableMapOf<String, BotMeta>()
+        val meta = ChatMetaStore(saved) { k, v -> saved[k] = v }
+        meta.observeBots(listOf(bot))
+        meta.observeChats("B", listOf(a, b))
+        val undo = meta.archive("B", listOf(b))!!
+        val newer = b.copy(lastActivityAt = 30)
+        meta.observeChats("B", listOf(a, newer))
+        meta.markNotificationRead("B", "b", 30)
+        meta.undo(undo)
+        assertEquals(30L, saved.getValue("B").read["b"])
+        assertFalse(meta.unread("B", newer))
+    }
+
+    @Test fun undoDoesNotRevivePinOfVanishedChat() {
+        val meta = listed(a, b)
+        meta.togglePin("B", "b")
+        val undo = meta.archive("B", listOf(b))!!
+        meta.observeChats("B", emptyList())
+        meta.undo(undo)
+        assertFalse(meta.pinned("B", "b"))
+    }
+
+    @Test fun undoMakesChatWithoutReadMarkUnreadAgain() {
+        val saved = mutableMapOf<String, BotMeta>()
+        val meta = ChatMetaStore(saved) { k, v -> saved[k] = v }
+        val c = Chat("c", home = false, lastActivityAt = 30)
+        assertTrue(meta.unread("B", c))
+        val undo = meta.archive("B", listOf(c))!!
+        assertFalse(meta.unread("B", c))
+        meta.undo(undo)
+        assertTrue(meta.unread("B", c))
+        assertFalse("c" in saved.getValue("B").read)
+    }
+
+    @Test fun cleanupDoesNotCountArchivedChats() {
+        val meta = listed(a, b)
+        meta.markRead("B", "b", 20)
+        assertEquals(listOf(b), meta.cleanupTargets("B", listOf(a, b)))
+        meta.archive("B", listOf(b))
+        assertEquals(emptyList<Chat>(), meta.cleanupTargets("B", listOf(a, b)))
+    }
 }
