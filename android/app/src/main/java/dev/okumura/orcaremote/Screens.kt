@@ -488,6 +488,8 @@ internal fun ConversationScreen(
     var switching by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
     val fetchImage: ImageFetcher = remember(api, bot, chatId) { { id -> api.image(bot, chatId, id) } }
+    var viewing by remember { mutableStateOf<ChatImageRef?>(null) }
+    val openImage: (ChatImageRef) -> Unit = remember { { viewing = it } }
     val pending = sender.pendingMessage
     val pendingStatus = pendingState(
         sender.sending, sender.error != null || sender.pendingAttachmentError != null,
@@ -523,6 +525,7 @@ internal fun ConversationScreen(
             }
         }
     }
+    viewing?.let { ImageViewer(it, fetchImage) { viewing = null } }
     Page(title, back = { if (!sender.sending) back() }, snackbar = snackbar, action = {
         OrcaTextButton(onClick = {
             model.refresh()
@@ -555,7 +558,7 @@ internal fun ConversationScreen(
                         }
                         items(result.entries.asReversed()) { entry ->
                             when (entry) {
-                                is Entry.Message -> MessageBubble(entry, fetchImage)
+                                is Entry.Message -> MessageBubble(entry, fetchImage, openImage)
                                 is Entry.Tool -> Row(
                                     Modifier.fillMaxWidth().padding(horizontal = OrcaGap),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -652,10 +655,10 @@ private fun PendingBubble(message: PendingMessage, state: PendingState, reason: 
 }
 
 @Composable
-private fun MessageBubble(message: Entry.Message, fetchImage: ImageFetcher) {
+private fun MessageBubble(message: Entry.Message, fetchImage: ImageFetcher, openImage: (ChatImageRef) -> Unit) {
     val presentation = remember(message) { presentMessage(message.role, message.text, message.images.isNotEmpty()) }
     MessageBubble(presentation, images = if (message.images.isEmpty()) null else {
-        { ChatImages(message.images, fetchImage) }
+        { ChatImages(message.images, fetchImage, openImage) }
     })
 }
 

@@ -555,7 +555,8 @@ internal fun writeResponseError(status: Int, body: String = ""): ApiError = when
     else -> ApiError.UNKNOWN_RESULT
 }
 
-private const val MAX_IMAGE_BYTES = 40L * 1024 * 1024
+// Same ceiling as the server, which refuses larger files.
+private const val MAX_IMAGE_BYTES = 20L * 1024 * 1024
 
 private suspend fun <T> Call.await(read: (Response) -> T): T = suspendCancellableCoroutine { continuation ->
     continuation.invokeOnCancellation { cancel() }

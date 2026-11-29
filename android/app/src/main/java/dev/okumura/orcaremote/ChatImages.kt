@@ -48,9 +48,6 @@ internal fun sampleSize(width: Int, height: Int, maxWidth: Int, maxHeight: Int):
 
 internal fun imageCacheBytes(maxMemory: Long): Int = (maxMemory / 8).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
 
-// The id is stable for a chat's file, so polling and recomposition reuse the bitmap instead of refetching.
-internal fun imageCacheKey(image: ChatImageRef): String = image.id
-
 private val inlineCache = object : LruCache<String, Bitmap>(imageCacheBytes(Runtime.getRuntime().maxMemory())) {
     override fun sizeOf(key: String, value: Bitmap) = value.allocationByteCount
 }
@@ -78,19 +75,20 @@ private suspend fun loadOrNull(load: suspend () -> Bitmap): Bitmap? = try {
 
 private val ChatImageRef.label: String get() = alt?.takeIf { it.isNotBlank() } ?: name
 
+// The chat list has no item keys, so all state here is tied to the image id rather than its position.
 @Composable
-internal fun ChatImages(images: List<ChatImageRef>, fetch: ImageFetcher) {
+internal fun ChatImages(images: List<ChatImageRef>, fetch: ImageFetcher, open: (ChatImageRef) -> Unit) {
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        images.forEach { ChatImage(it, fetch) }
+        images.forEach { key(it.id) { ChatImage(it, fetch, open) } }
     }
 }
 
 @Composable
-private fun ChatImage(image: ChatImageRef, fetch: ImageFetcher) {
-    val key = imageCacheKey(image)
+private fun ChatImage(image: ChatImageRef, fetch: ImageFetcher, open: (ChatImageRef) -> Unit) {
+    // The id is stable for a chat's file, so polling and recomposition reuse the bitmap instead of refetching.
+    val key = image.id
     var bitmap by remember(key) { mutableStateOf(inlineCache.get(key)) }
     var failed by remember(key) { mutableStateOf(false) }
-    var expanded by remember { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
     val shape = MaterialTheme.shapes.medium
     BoxWithConstraints(Modifier.fillMaxWidth()) {
@@ -114,16 +112,15 @@ private fun ChatImage(image: ChatImageRef, fetch: ImageFetcher) {
                 modifier = Modifier.heightIn(max = InlineMaxHeight)
                     .aspectRatio(shown.width.toFloat() / shown.height.coerceAtLeast(1))
                     .clip(shape)
-                    .clickable(role = Role.Button) { expanded = true },
+                    .clickable(role = Role.Button) { open(image) },
             )
         }
     }
-    val preview = bitmap
-    if (expanded && preview != null) ImageViewer(image, preview, fetch) { expanded = false }
 }
 
+/** Drawn once outside the chat list so polling that adds items cannot close or swap it. */
 @Composable
-private fun ImageViewer(image: ChatImageRef, preview: Bitmap, fetch: ImageFetcher, close: () -> Unit) {
+internal fun ImageViewer(image: ChatImageRef, fetch: ImageFetcher, close: () -> Unit) {
     Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxSize()) {
             Column(Modifier.safeDrawingPadding()) {
@@ -132,15 +129,16 @@ private fun ImageViewer(image: ChatImageRef, preview: Bitmap, fetch: ImageFetche
                     val width = constraints.maxWidth
                     val height = constraints.maxHeight
                     // Decode again at screen size so small text in screenshots stays readable; not cached.
-                    var full by remember { mutableStateOf<Bitmap?>(null) }
+                    var full by remember(image.id) { mutableStateOf<Bitmap?>(null) }
                     LaunchedEffect(image.id) { full = loadOrNull { loadBitmap(image.id, fetch, width, height) } }
-                    var scale by remember { mutableFloatStateOf(1f) }
-                    var offset by remember { mutableStateOf(Offset.Zero) }
+                    var scale by remember(image.id) { mutableFloatStateOf(1f) }
+                    var offset by remember(image.id) { mutableStateOf(Offset.Zero) }
+                    val shown = full ?: inlineCache.get(image.id) ?: return@BoxWithConstraints
                     Image(
-                        (full ?: preview).asImageBitmap(),
+                        shown.asImageBitmap(),
                         contentDescription = image.label,
                         modifier = Modifier.fillMaxSize()
-                            .pointerInput(Unit) {
+                            .pointerInput(image.id) {
                                 detectTransformGestures { _, pan, zoom, _ ->
                                     scale = (scale * zoom).coerceIn(1f, MaxZoom)
                                     val limitX = width * (scale - 1) / 2

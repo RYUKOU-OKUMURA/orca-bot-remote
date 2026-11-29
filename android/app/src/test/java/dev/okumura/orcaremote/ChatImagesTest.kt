@@ -33,10 +33,4 @@ class ChatImagesTest {
         assertEquals(32 * 1024 * 1024, imageCacheBytes(256L * 1024 * 1024))
         assertEquals(Int.MAX_VALUE, imageCacheBytes(Long.MAX_VALUE))
     }
-
-    @Test
-    fun cacheKeyIsTheImageIdAloneSoRefreshesReuseIt() {
-        assertEquals("a1b2", imageCacheKey(ChatImageRef("a1b2", "thumb.png", "サムネイル")))
-        assertEquals(imageCacheKey(ChatImageRef("a1b2", "thumb.png", null)), imageCacheKey(ChatImageRef("a1b2", "改名.png", "別")))
-    }
 }
