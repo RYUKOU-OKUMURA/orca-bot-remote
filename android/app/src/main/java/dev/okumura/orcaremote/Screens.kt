@@ -35,8 +35,12 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.ProvideTextStyle
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
@@ -233,6 +237,7 @@ internal fun HomeScreen(
         Unit
     }
     val snackbar = remember { SnackbarHostState() }
+    val archive = archiveWithUndo(meta, snackbar)
     LaunchedEffect(refreshCounts) {
         if (refreshCounts) {
             bots.refresh(afterCurrent = true)
@@ -279,6 +284,7 @@ internal fun HomeScreen(
                     if (botList?.isEmpty() == true) item { Text("Bot が見つかりません", Modifier.padding(OrcaInset)) }
                     botList.orEmpty().forEach { bot ->
                         val expanded = expandedBot == bot.name
+                        val chats = if (expanded) meta.split(bot.name, inlineChats?.data?.chats.orEmpty()).first else emptyList()
                         item(key = "bot/${bot.id}") {
                             BotRow(
                                 bot, unread = meta.unread(bot),
@@ -299,7 +305,7 @@ internal fun HomeScreen(
                                     inlineChats.data == null -> LinearProgressIndicator(
                                         Modifier.fillMaxWidth().padding(horizontal = 48.dp, vertical = 8.dp),
                                     )
-                                    inlineChats.data?.chats?.isEmpty() == true -> Text(
+                                    chats.isEmpty() -> Text(
                                         "チャットはまだありません",
                                         Modifier.padding(start = 56.dp, top = 8.dp, bottom = 8.dp),
                                         style = MaterialTheme.typography.bodyMedium,
@@ -308,11 +314,9 @@ internal fun HomeScreen(
                             }
                         }
                         if (expanded && inlineChats?.error == null) {
-                            items(
-                                meta.sorted(bot.name, inlineChats?.data?.chats.orEmpty()),
-                                key = { "chat/${bot.id}/${it.id}" },
-                            ) { chat ->
-                                ChatRow(chat, bot.name, meta, Modifier.padding(start = 40.dp), showPreview = false) {
+                            items(chats, key = { "chat/${bot.id}/${it.id}" }) { chat ->
+                                ChatRow(chat, bot.name, meta, Modifier.padding(start = 40.dp), showPreview = false,
+                                    archive = { archive(bot.name, listOf(chat), false) }) {
                                     openChat(bot.name, chat.id, chat.displayTitle)
                                 }
                             }
@@ -382,7 +386,13 @@ internal fun ChatsScreen(
             chatsRefreshFinished()
         }
     }
-    Page(bot, back, action = { RefreshAction(model) }, container = MaterialTheme.colorScheme.surfaceContainer) { modifier ->
+    val snackbar = remember { SnackbarHostState() }
+    val archive = archiveWithUndo(meta, snackbar)
+    var showArchived by rememberSaveable { mutableStateOf(false) }
+    Page(bot, back, action = {
+        CleanupMenu(bot, model.data?.chats, meta) { archive(bot, it, true) }
+        RefreshAction(model)
+    }, snackbar = snackbar, container = MaterialTheme.colorScheme.surfaceContainer) { modifier ->
         Column(modifier) {
             ListRow(
                 title = "新しく頼む",
@@ -391,11 +401,53 @@ internal fun ChatsScreen(
                 leading = { OrcaIcon(R.drawable.ic_new, tint = MaterialTheme.colorScheme.primary) },
             )
             DataContent(Modifier.weight(1f).fillMaxWidth(), model, settings) { result ->
+                val (active, archived) = meta.split(bot, result.chats)
                 EntryList(empty = result.chats.isEmpty(), emptyText = "チャットはまだありません") {
-                    items(meta.sorted(bot, result.chats), key = { it.id }) { chat ->
-                        ChatRow(chat, bot, meta) { openChat(chat) }
+                    items(active, key = { it.id }) { chat ->
+                        ChatRow(chat, bot, meta, archive = { archive(bot, listOf(chat), false) }) { openChat(chat) }
+                    }
+                    if (archived.isNotEmpty()) item(key = "header:archived") {
+                        FoldHeader("アーカイブ済み", archived.size, showArchived) { showArchived = !showArchived }
+                    }
+                    if (showArchived) items(archived, key = { it.id }) { chat ->
+                        ChatRow(chat, bot, meta, restore = { meta.restore(bot, chat.id) }) { openChat(chat) }
                     }
                 }
+            }
+        }
+    }
+}
+
+/** Archives [chats] and offers to undo it from the snackbar. */
+@Composable
+private fun archiveWithUndo(meta: ChatMetaStore, snackbar: SnackbarHostState): (String, List<Chat>, Boolean) -> Unit {
+    val scope = rememberCoroutineScope()
+    return { bot, chats, bulk ->
+        meta.archive(bot, chats)?.let { change ->
+            snackbar.currentSnackbarData?.dismiss()
+            scope.launch {
+                val message = if (bulk) "${change.ids.size}件をアーカイブしました" else "アーカイブしました"
+                if (snackbar.showSnackbar(message, "元に戻す", duration = SnackbarDuration.Long) == SnackbarResult.ActionPerformed) {
+                    meta.undo(change)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CleanupMenu(bot: String, chats: List<Chat>?, meta: ChatMetaStore, archive: (List<Chat>) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        OrcaTextButton(onClick = { open = true }, enabled = chats != null) { Text("片付け") }
+        if (chats != null) DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            val now = System.currentTimeMillis()
+            listOf("3日以上前" to now - 3 * DayMillis, "7日以上前" to now - 7 * DayMillis, "既読をすべて" to null).forEach { (label, before) ->
+                val targets = meta.cleanupTargets(bot, chats, before)
+                DropdownMenuItem(text = { Text("$label (${targets.size}件)") }, enabled = targets.isNotEmpty(), onClick = {
+                    open = false
+                    archive(targets)
+                })
             }
         }
     }

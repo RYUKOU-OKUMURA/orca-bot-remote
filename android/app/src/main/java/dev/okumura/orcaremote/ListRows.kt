@@ -5,6 +5,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,12 +14,18 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconToggleButton
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.foundation.shape.CircleShape
@@ -29,6 +36,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
@@ -82,35 +90,65 @@ internal fun BotRow(bot: Bot, unread: Boolean, expanded: Boolean, open: () -> Un
     }
 }
 
+/** [archive] adds a long-press menu on archivable chats; [restore] replaces the pin with a restore button. */
 @Composable
-internal fun ChatRow(chat: Chat, bot: String, meta: ChatMetaStore, modifier: Modifier = Modifier, showPreview: Boolean = true, open: () -> Unit) {
+internal fun ChatRow(
+    chat: Chat, bot: String, meta: ChatMetaStore, modifier: Modifier = Modifier, showPreview: Boolean = true,
+    archive: (() -> Unit)? = null, restore: (() -> Unit)? = null, open: () -> Unit,
+) {
+    var menu by remember { mutableStateOf(false) }
+    val longPress = archive?.takeIf { chat.archivable() }
     Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        ListRow(
-            title = chat.displayTitle,
-            onClick = open,
-            modifier = Modifier.weight(1f),
-            unread = meta.unread(bot, chat),
-            work = if (chat.working) "作業中" else null,
-            leading = { OrcaIcon(if (chat.home) R.drawable.ic_home else R.drawable.ic_chat) },
-            titleMaxLines = if (showPreview) 2 else 1,
-            subtitle = if (showPreview) markdownPreview(chat.lastSaid) ?: markdownPreview(chat.lastAsked) else null,
-            caption = relativeTime(chat.lastActivityAt, compact = true),
-            showChevron = false,
-        )
-        val pinned = meta.pinned(bot, chat.id)
-        IconToggleButton(checked = pinned, onCheckedChange = { meta.togglePin(bot, chat.id) }) {
-            OrcaIcon(if (pinned) R.drawable.ic_pin_filled else R.drawable.ic_pin,
-                if (pinned) "${chat.displayTitle}のピン留めを解除" else "${chat.displayTitle}をピン留め",
-                tint = if (pinned) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline)
+        Box(Modifier.weight(1f)) {
+            ListRow(
+                title = chat.displayTitle,
+                onClick = open,
+                onLongClick = longPress?.let { { menu = true } },
+                unread = meta.unread(bot, chat),
+                work = if (chat.working) "作業中" else null,
+                leading = { OrcaIcon(if (chat.home) R.drawable.ic_home else R.drawable.ic_chat) },
+                titleMaxLines = if (showPreview) 2 else 1,
+                subtitle = if (showPreview) markdownPreview(chat.lastSaid) ?: markdownPreview(chat.lastAsked) else null,
+                caption = relativeTime(chat.lastActivityAt, compact = true),
+                showChevron = false,
+            )
+            if (longPress != null) DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                DropdownMenuItem(text = { Text("アーカイブ") }, onClick = {
+                    menu = false
+                    longPress()
+                })
+            }
+        }
+        if (restore != null) {
+            OrcaTextButton(onClick = restore, modifier = Modifier.semantics { contentDescription = "${chat.displayTitle}を元に戻す" }) {
+                Text("元に戻す")
+            }
+        } else {
+            val pinned = meta.pinned(bot, chat.id)
+            IconToggleButton(checked = pinned, onCheckedChange = { meta.togglePin(bot, chat.id) }) {
+                OrcaIcon(if (pinned) R.drawable.ic_pin_filled else R.drawable.ic_pin,
+                    if (pinned) "${chat.displayTitle}のピン留めを解除" else "${chat.displayTitle}をピン留め",
+                    tint = if (pinned) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline)
+            }
         }
     }
 }
+
+/** Collapsible "▸ label (N件)" heading for a list's secondary section. */
+@Composable
+internal fun FoldHeader(label: String, count: Int, expanded: Boolean, toggle: () -> Unit) = Text(
+    (if (expanded) "▾ " else "▸ ") + "$label (${count}件)",
+    Modifier.fillMaxWidth().clickable { toggle() }.padding(OrcaInset).semantics { heading() },
+    style = MaterialTheme.typography.titleSmall,
+    color = MaterialTheme.colorScheme.onSurfaceVariant,
+)
 
 @Composable
 internal fun ListRow(
     title: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    onLongClick: (() -> Unit)? = null,
     leading: @Composable () -> Unit,
     subtitle: String? = null,
     @DrawableRes subtitleIcon: Int? = null,
@@ -124,7 +162,7 @@ internal fun ListRow(
 ) {
     Row(
         modifier.fillMaxWidth().clip(MaterialTheme.shapes.small)
-            .clickable(role = Role.Button, onClick = onClick)
+            .combinedClickable(role = Role.Button, onLongClick = onLongClick, onClick = onClick)
             .heightIn(min = 48.dp)
             .padding(8.dp),
         horizontalArrangement = Arrangement.spacedBy(OrcaGap),
