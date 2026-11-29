@@ -41,15 +41,16 @@ async function fixture(t: TestContext, handler: Parameters<typeof installFakeHos
       assert.deepEqual(request.params, { address: 'orca_session_id:' + chat });
       return { result: { location: { kind: 'chat', sessionId } } };
     }
-    if (request.method === 'agentSession.history') {
+    if (request.method === 'agentSession.history' && request.params?.limit === 1) {
       assert.deepEqual(request.params, { sessionId, direction: 'tail', limit: 1 });
       return { result: { ok: true, page: { fence: 7 } } };
     }
     return handler(request);
   });
   t.after(host.restore);
+  const write = createOrcaWrite(file);
   const server = createApi({
-    digest: tokenDigest('test'), orcaBin: fileURLToPath(new URL('./fixtures/orca', import.meta.url)), write: createOrcaWrite(file),
+    digest: tokenDigest('test'), orcaBin: fileURLToPath(new URL('./fixtures/orca', import.meta.url)), write,
     tasksFile: join(home, 'tasks.json')
   });
   server.listen(0, '127.0.0.1');
@@ -67,7 +68,7 @@ async function fixture(t: TestContext, handler: Parameters<typeof installFakeHos
     method: 'POST', body: bytes, headers: { ...baseHeaders, 'Content-Type': 'application/octet-stream',
       ...(name !== undefined ? { 'X-File-Name': encodeURIComponent(name) } : {}) }
   });
-  return { ...host, request, post, upload, base };
+  return { ...host, request, post, upload, base, write };
 }
 
 test('chat actions enforce authorization, method, bot membership, closed state and pairing', async t => {
@@ -89,6 +90,43 @@ test('chat actions enforce authorization, method, bot membership, closed state a
   assert.deepEqual(await conflict.json(), { error: 'conflict', message: 'このチャットは閉じています。' });
   assert.equal((await f.upload(Buffer.from('x'), 'x', closed)).status, 409);
   assert.deepEqual(f.calls, []);
+});
+
+test('履歴RPCは本文と画像参照を時系列に復元し、ページのカーソルが停滞したら破棄する', async t => {
+  const tailCursor = { epoch: 'epoch', sequence: 20 };
+  const olderCursor = { epoch: 'epoch', sequence: 10 };
+  const attachment = '/tmp/attached.png';
+  let stalled = false;
+  const { write, calls } = await fixture(t, ({ method, params }) => {
+    assert.equal(method, 'agentSession.history');
+    if (params?.direction === 'tail') {
+      assert.deepEqual(params, { sessionId, limit: 100, direction: 'tail' });
+      return { result: { ok: true, page: {
+        sessionId, window: { oldest: tailCursor }, hasOlder: true, items: [
+          { body: { kind: 'message', role: 'user', blocks: [
+            { type: 'text', text: '  添付します' },
+            { type: 'image-ref', path: attachment, alt: 'スクショ' },
+            { type: 'text', text: ' お願いします  ' }
+          ] } },
+          { agentId: 'worker', body: { kind: 'message', role: 'assistant', blocks: [{ type: 'text', text: '除外' }] } }
+        ]
+      } } };
+    }
+    assert.deepEqual(params, { sessionId, limit: 100, direction: 'before', cursor: tailCursor });
+    return { result: { ok: true, page: {
+      sessionId, window: { oldest: stalled ? tailCursor : olderCursor }, hasOlder: stalled, items: [
+        { body: { kind: 'message', role: 'assistant', blocks: [{ type: 'text', text: '画像を送ってください' }] } }
+      ]
+    } } };
+  });
+  assert.deepEqual(await write.history(chat, 2, AbortSignal.timeout(1_000)), [
+    { role: 'assistant', text: '画像を送ってください', refs: [] },
+    { role: 'user', text: '添付します\n[image]\n お願いします', refs: [{ path: attachment, alt: 'スクショ' }] }
+  ]);
+  stalled = true;
+  assert.deepEqual(await write.history(chat, 2, AbortSignal.timeout(1_000)), []);
+  const read = ['orchestration.partyLocation', 'agentSession.history', 'agentSession.history'];
+  assert.deepEqual(methods(calls), [...read, ...read]);
 });
 
 test('command menu uses reported commands, skills and the current model’s efforts', async t => {

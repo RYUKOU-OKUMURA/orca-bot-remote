@@ -15,7 +15,15 @@ private const val replyPrefix = "[Reply: orca orchestration reply"
 // Treat CRLF as a single line break when checking for the blank line.
 private val ownerMetadata = Regex("^orcaTabId: structured-agent-session-[^\\r\\n]+(?>\\r\\n|\\r|\\n){2}")
 
-internal fun presentMessage(role: String, text: String): MessagePresentation {
+// With the images shown inline, the transcript's "[image]" placeholder lines are noise.
+internal fun presentMessage(role: String, text: String, hasImages: Boolean = false): MessagePresentation {
+    val message = presentText(role, text)
+    if (!hasImages) return message
+    val body = message.body.lines().filterNot { it.trim() == "[image]" }.joinToString("\n")
+    return message.copy(body = body.trim('\n', '\r'))
+}
+
+private fun presentText(role: String, text: String): MessagePresentation {
     if (role != "user") {
         return MessagePresentation(MessageKind.OTHER, if (role == "assistant") "Bot" else role, text)
     }

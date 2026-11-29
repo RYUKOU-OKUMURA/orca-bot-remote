@@ -1,16 +1,16 @@
 import assert from 'node:assert/strict';
 import childProcess, { fork, ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { Agent, request } from 'node:http';
 import { syncBuiltinESMExports } from 'node:module';
 import type { AddressInfo } from 'node:net';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { after, before, beforeEach, test, type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { readConfig } from '../src/config.ts';
 import { createApi } from '../src/http.ts';
 import { clearReadCache, createOrca, OrcaError } from '../src/orca.ts';
@@ -305,6 +305,167 @@ test('閉じたチャットのメッセージとツールも元の順序と契�
     { kind: 'tool', name: 'List', state: null }
   ] });
 });
+
+type HistoryFixtureMessage = { kind: 'message'; role: string; text: string };
+
+function imageHistoryFixture(t: TestContext, messagesFor?: (path: string) => HistoryFixtureMessage[]) {
+  const cache = join(homedir(), '.cache');
+  mkdirSync(cache, { recursive: true });
+  const dir = mkdtempSync(join(cache, 'orca-chat-images-test-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const png = Buffer.from('89504e470d0a1a0a', 'hex');
+  const path = join(dir, '画像.png');
+  const bin = join(dir, 'orca');
+  const text = `画像はこちらです\n[image]\n\`${path}\``;
+  const entries: (HistoryFixtureMessage | { kind: 'tool'; name: string; state: string })[] = messagesFor?.(path) ?? [
+    { kind: 'message', role: 'user', text: '質問' },
+    { kind: 'tool', name: 'Read', state: 'done' },
+    { kind: 'message', role: 'assistant', text }
+  ];
+  writeFileSync(path, png);
+  writeFileSync(bin, `#!/bin/sh
+if [ "$1 $2" = 'agent read' ]; then
+  cat <<'JSON'
+${JSON.stringify({ ok: true, result: { state: 'idle', entries } })}
+JSON
+else
+  exec "${orcaBin}" "$@"
+fi
+`, { mode: 0o700 });
+  return { png, path, bin, text, entries };
+}
+
+test('画像の取得は認証と Bot・チャットの一致を要求し、配信直前にファイルを再検査する', async t => {
+  const { png, path, bin, text } = imageHistoryFixture(t);
+  const server = await listenApi(t, undefined, bin, undefined, {
+    ...fakeWrite([]),
+    async history() {
+      return [
+        { role: 'user', text: '質問', refs: [] },
+        { role: 'assistant', text, refs: [{ path, alt: '添付' }] }
+      ];
+    }
+  });
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const headers = { Authorization: `Bearer ${token}` };
+  const history = await (await fetch(base + messages, { headers })).json();
+  assert.equal(history.entries[2].text, text);
+  assert.equal(history.entries[0].images, undefined);
+  assert.equal(history.entries[1].images, undefined);
+  const [image] = history.entries[2].images;
+  assert.equal(history.entries[2].images.length, 1);
+  assert.equal(image.name, '画像.png');
+  assert.equal(image.alt, '添付');
+  const imageUrl = messages.replace('/messages', `/images/${image.id}`);
+  const response = await fetch(base + imageUrl, { headers });
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('content-type'), 'image/png');
+  assert.equal(response.headers.get('x-content-type-options'), 'nosniff');
+  assert.equal(response.headers.get('cache-control'), 'private, max-age=3600');
+  assert.deepEqual(Buffer.from(await response.arrayBuffer()), png);
+  assert.equal((await fetch(base + imageUrl)).status, 401);
+  assert.equal((await fetch(base + imageUrl, { headers, method: 'POST' })).status, 405);
+  for (const url of [imageUrl.replace(bot, other), imageUrl.replace(chat, openChat), imageUrl + '0']) {
+    assert.equal((await fetch(base + url, { headers })).status, 404);
+  }
+  writeFileSync(path, '<svg/>');
+  assert.equal((await fetch(base + imageUrl, { headers })).status, 404);
+  const outside = join(tokenDir, 'outside.png');
+  writeFileSync(outside, png);
+  rmSync(path);
+  symlinkSync(outside, path);
+  assert.equal((await fetch(base + imageUrl, { headers })).status, 404);
+});
+
+test('本文の画像はアシスタントの発言から抽出し、ユーザーの構造化添付も返す', async t => {
+  const { bin, path, png, entries } = imageHistoryFixture(t, path => {
+    const text = `![画像](${path})\n[画像](${pathToFileURL(path).href})\n\`${path}\``;
+    return [
+      { kind: 'message', role: 'user', text },
+      { kind: 'message', role: 'assistant', text },
+      { kind: 'message', role: 'user', text: text + '\n[image]' },
+      { kind: 'message', role: 'system', text }
+    ];
+  });
+  const attachment = path.replace('画像.png', '添付.png');
+  writeFileSync(attachment, png);
+  const availableHistory = entries.filter(entry => entry.kind === 'message').map(({ role, text }) => ({
+    role, text, refs: text.includes('[image]') ? [{ path: attachment, alt: 'スクショ' }] : []
+  }));
+  const server = await listenApi(t, undefined, bin, undefined, {
+    ...fakeWrite([]),
+    async history() { return availableHistory; }
+  });
+  const response = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}${messages}`, {
+    headers: { Authorization: `Bearer ${token}` }
+  });
+  assert.equal(response.status, 200);
+  const history = await response.json();
+  assert.deepEqual(history.entries.map((entry: { images?: { name: string }[] }) =>
+    entry.images?.map(image => image.name)), [undefined, ['画像.png'], ['添付.png'], undefined]);
+});
+
+test('画像 ID は更新時刻とサイズで変わり、更新前の ID では取得できない', async t => {
+  const { path, png, bin } = imageHistoryFixture(t);
+  const server = await listenApi(t, undefined, bin, undefined, fakeWrite([]));
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const headers = { Authorization: `Bearer ${token}` };
+  const getId = async () => {
+    const response = await fetch(base + messages, { headers });
+    assert.equal(response.status, 200);
+    return (await response.json()).entries[2].images[0].id;
+  };
+  const download = (id: string) => fetch(base + messages.replace('/messages', `/images/${id}`), { headers });
+
+  const firstTime = new Date('2026-01-01T00:00:00Z');
+  const secondTime = new Date('2026-01-01T00:00:01Z');
+  writeFileSync(path, Buffer.concat([png, Buffer.from('a')]));
+  utimesSync(path, firstTime, firstTime);
+  const first = await getId();
+  assert.equal(await getId(), first);
+
+  writeFileSync(path, Buffer.concat([png, Buffer.from('b')]));
+  utimesSync(path, secondTime, secondTime);
+  assert.equal((await download(first)).status, 404);
+  const second = await getId();
+  assert.notEqual(second, first);
+  assert.equal(await getId(), second);
+
+  const updated = Buffer.concat([png, Buffer.from('bc')]);
+  writeFileSync(path, updated);
+  utimesSync(path, secondTime, secondTime);
+  assert.equal((await download(second)).status, 404);
+  const third = await getId();
+  assert.notEqual(third, second);
+  const response = await download(third);
+  assert.equal(response.status, 200);
+  assert.deepEqual(Buffer.from(await response.arrayBuffer()), updated);
+});
+
+for (const status of ['取得失敗', '照合不一致']) {
+  test(`履歴 RPC の${status}でも本文と本文由来の画像を返す`, async t => {
+    const { bin, entries, path } = imageHistoryFixture(t);
+    let called = false;
+    const server = await listenApi(t, undefined, bin, undefined, {
+      ...fakeWrite([]),
+      async history() {
+        called = true;
+        if (status === '取得失敗') throw new OrcaWriteError('orca_failed');
+        return [{ role: 'assistant', text: '異なる本文\n[image]', refs: [{ path, alt: '別の添付' }] }];
+      }
+    });
+    const response = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}${messages}`, {
+      headers: { Authorization: `Bearer ${token}` }
+    });
+    assert.equal(response.status, 200);
+    const result = await response.json();
+    const { images, ...message } = result.entries[2];
+    assert.deepEqual([...result.entries.slice(0, 2), message], entries);
+    assert.equal(images.length, 1);
+    assert.equal(images[0].alt, null);
+    assert.ok(called);
+  });
+}
 
 test('本体チャットと配下ワーカーを Bot ごとに分類し、3つの API が作業状態を共有する', async t => {
   const { bin, calls } = recordOrcaCalls(t);

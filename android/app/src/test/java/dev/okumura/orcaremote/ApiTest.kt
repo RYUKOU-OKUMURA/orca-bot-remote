@@ -61,6 +61,27 @@ class ApiTest {
     }
 
     @Test
+    fun messageImagesAreDecodedAndOptional() {
+        val result = apiJson.decodeFromString<Messages>(
+            """{"entries":[
+                {"kind":"message","role":"assistant","text":"作りました\n[image]",
+                 "images":[{"id":"a1b2","name":"thumb.png","alt":"サムネイル"},{"id":"c3d4","name":"shot.jpg","alt":null}]},
+                {"kind":"message","role":"user","text":"古いサーバー"}
+            ]}"""
+        )
+
+        assertEquals(
+            listOf(
+                Entry.Message("assistant", "作りました\n[image]",
+                    listOf(ChatImageRef("a1b2", "thumb.png", "サムネイル"), ChatImageRef("c3d4", "shot.jpg", null))),
+                Entry.Message("user", "古いサーバー"),
+            ),
+            result.entries,
+        )
+        assertTrue((result.entries[1] as Entry.Message).images.isEmpty())
+    }
+
+    @Test
     fun pendingItemsAndQuestions() {
         val result = apiJson.decodeFromString<Items>(
             """{"items":[{"bot":"メインBot","number":7,"title":"公開時間","status":"needs_you",

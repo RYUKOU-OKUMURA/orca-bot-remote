@@ -2,7 +2,7 @@
 
 ベース URL は Mac mini の Tailscale IP または完全な MagicDNS 名を使います（例 `http://mac-mini.example.ts.net:8787`）。IPv6 のアドレスを URL に直接書く場合は角括弧で囲みます。
 
-全エンドポイントで `Authorization: Bearer <token>` を送ります。SSE と APK のダウンロードを除き、応答の Content-Type は `application/json; charset=utf-8` です。以下の `?` は JSON の `null` を許す値を表します。時刻は Unix epoch ミリ秒の数値です。
+全エンドポイントで `Authorization: Bearer <token>` を送ります。SSE、APK のダウンロード、チャット画像の配信を除き、応答の Content-Type は `application/json; charset=utf-8` です。以下の `?` は JSON の `null` を許す値を表します。時刻は Unix epoch ミリ秒の数値です。
 
 ## v1 読み取り
 
@@ -12,7 +12,7 @@
 | `GET /api/board` | `{"updatedAt":number,"bots":[…],"sessions":[…],"tasks":[…],"memoTasks":[…]?}`。秘書ボードの取得時刻、全 Bot、稼働中セッション、アクティブな項目、未完了のタスクリストをまとめて返します |
 | `GET /api/bots` | `{"bots":[{"id":string,"name":string,"specialty":string?,"paused":boolean,"needsYou":number,"avatar":string?,"lastActivityAt":number?,"lastSaid":string?,"working":boolean,"activeWork":string?}]}` |
 | `GET /api/bots/{botName}/chats` | `{"chats":[{"id":string,"title":string?,"home":boolean,"lastActivityAt":number?,"lastAsked":string?,"lastSaid":string?,"working":boolean}]}` |
-| `GET /api/bots/{botName}/chats/{chatId}/messages?limit=N` | `{"state":string?,"entries":[{"kind":"message","role":string,"text":string} \| {"kind":"tool","name":string,"state":string?}],"activeWorkers":[{"title":string,"tool":string?}]}` |
+| `GET /api/bots/{botName}/chats/{chatId}/messages?limit=N` | `{"state":string?,"entries":[{"kind":"message","role":string,"text":string,"images"?:[{"id":string,"name":string,"alt":string?}]} \| {"kind":"tool","name":string,"state":string?}],"activeWorkers":[{"title":string,"tool":string?}]}` |
 | `GET /api/items` | `{"items":[{"bot":string,"number":number,"title":string,"status":string,"chatId":string?,"lastActivityAt":number?}]}` |
 | `GET /api/items/{botName}/{number}` | `{"bot":string,"number":number,"title":string,"status":string,"chatId":string?,"question":{"text":string,"options":[string]}?}` |
 | `GET /api/summary` | `{"summary":{"bot":string,"runAt":number,"content":string,"chatId":string?}?}` |
@@ -25,6 +25,18 @@
 - `chatId` は UUID 形式です。履歴を取得できるのは指定した Bot のチャットだけで、閉じたチャットも含みます。別の Bot や Bot 外のセッション、および旧パス `/api/chats/{chatId}/messages` は 404 です。履歴は古い行から順に返します。メッセージの `role` は通常 `user` または `assistant` です。`limit` は 1〜100 に丸めます。省略時や整数として読めない場合は 100 です。
 - 判断待ち一覧には全 Bot の `needs_you` 項目を新しい順に返します。`number` は正の整数です。質問があれば現在の質問イベントの本文と選択肢ラベルを返します。選択肢はイベント内の出現順です。質問が無ければ `question` は `null` です。
 - まとめは `automations runs --limit 20` で取得した、設定された自動化の直近20回の実行のうち、最新の完了済み定期実行を選びます。`bot` は自動化定義の Bot 名です。Bot 一覧から名前を特定できない場合は定義にある Bot ID を返します。`runAt` は予定時刻（Orca の `scheduledFor`）です。未設定、該当する実行が無い場合、または該当回の本文がまだ無い場合は `{"summary":null}` を返します。
+
+### チャット画像
+
+`GET /api/bots/{botName}/chats/{chatId}/messages` は、配信できる画像があるメッセージに `images` を追加します。各画像の `name` はファイル名、`alt` は Markdown 画像の代替文字、リンクの表示文字、または添付の代替文字です。代替文字が無ければ `null` です。同じメッセージに同じ実体ファイルが複数回出ても1件にまとめます。
+
+- アシスタントの発言本文にある Markdown 画像（絶対パス、`~/`、ローカルの `file://`）、ローカルの `file://` 画像への Markdown リンク、バッククォート付きの絶対パスや `~/` パスを対象にします。Markdown のパスの URL エンコードは復号します。コードフェンス内は抽出対象から外します。
+- Orca が本文に `[image]` を表示する場合は、ペアリング接続の履歴を照合して、ユーザーとアシスタントの構造化された画像添付を取得します。ペアリングが無い場合や取得・照合に失敗した場合も、本文と本文由来の画像は返ります。
+- ファイルの実体は、`~/Library/Application Support/orca/agent-session-attachments`、`~/Library/Application Support/orca/chat-scratch`、`~/.orca/bots`、`~/.cache`、`~/Downloads`、`~/.gemini/antigravity-cli/brain`、`~/Obsidian Vault` のいずれかの配下にある必要があります。拡張子と先頭のバイト列でラスター画像と確認できる、20 MiB 以下の通常ファイルを配信します。SVG は対象外です。
+
+`GET /api/bots/{botName}/chats/{chatId}/images/{id}` は Bearer 認証後に画像をストリームで返します。成功時は 200 で `Content-Type` は `image/png`、`image/jpeg`、`image/gif`、`image/webp`、`image/bmp`、`image/heic`、`image/heif`、`image/avif` のいずれかです。`X-Content-Type-Options: nosniff` と `Cache-Control: private, max-age=3600` が付きます。
+
+`id` は小文字の16進数32桁です。Bot・チャット・画像の実体パス・更新時刻・ファイルサイズから、サーバー起動ごとの秘密鍵を使って発行します。画像の更新時刻やサイズが変わると新しい ID になり、古い ID での取得は 404 になります。登録はメモリ内に最大2,000件保持し、上限を超えると登録が古いものから破棄します。未知の ID、別の Bot やチャットで発行された ID、配信時のファイル検査に通らない画像は 404 です。再起動後は履歴から ID を取得し直してください。
 
 ### 秘書ボード
 
