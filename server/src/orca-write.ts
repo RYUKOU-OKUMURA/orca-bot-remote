@@ -3,6 +3,7 @@ import { closeSync, constants, fstatSync, openSync, readFileSync } from 'node:fs
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { attachmentKind, BadInput, storePath, type MessageExtras, type Upload, type Uploaded } from './attachments.ts';
+import type { ImageRef } from './chat-images.ts';
 import { commandMenu, isReportedSkill, type Command, type CommandReport, type SessionOptions } from './commands.ts';
 import { isTailscaleAddress } from './config.ts';
 import { createPairedE2EEClientHandshake } from '../vendor/orca/shared/remote-runtime/e2ee/paired-e2ee-client-handshake.js';
@@ -17,6 +18,7 @@ export type Device = { endpoint: string; publicKeyB64: string; deviceToken: stri
 export type ModelChoice = { agent?: string; model?: string; effort?: string };
 export type OrcaWrite = {
   start: (botId: string, text: string, signal: AbortSignal, uploads?: Upload[], choice?: ModelChoice) => Promise<string>;
+  history: (chatId: string, messageCount: number, signal: AbortSignal) => Promise<HistoryMessage[]>;
   options: (chatId: string, signal: AbortSignal) => Promise<SessionOptions>;
   agentChoices: (signal: AbortSignal) => Promise<string[]>;
   modelCatalog: (agent: string, signal: AbortSignal) => Promise<Partial<SessionOptions>>;
@@ -26,6 +28,38 @@ export type OrcaWrite = {
   upload: (chatId: string, upload: Upload, signal: AbortSignal) => Promise<Uploaded>;
   answer: (uid: string, text: string, signal: AbortSignal) => Promise<void>;
 };
+
+type HistoryMessage = { role: string; text: string; refs: ImageRef[] };
+type HistoryCursor = { epoch: string; sequence: number };
+type HistoryItem = {
+  agentId?: string;
+  body?: { kind: string; role?: string; text?: string; contextClear?: object; blocks?: {
+    type: string; text?: string; path?: string; alt?: string;
+  }[] };
+};
+
+function historyMessage({ agentId, body }: HistoryItem): HistoryMessage | null {
+  if (agentId != null || !body) return null;
+  if (body.kind === 'status' && body.contextClear && typeof body.text === 'string') {
+    return { role: 'system', text: body.text, refs: [] };
+  }
+  if (body.kind !== 'message' || typeof body.role !== 'string' || body.role === 'reasoning' ||
+      !Array.isArray(body.blocks)) return null;
+
+  // Orca CLI flattens text and image blocks with newlines and trims the result.
+  const refs: ImageRef[] = [];
+  const parts: string[] = [];
+  for (const block of body.blocks) {
+    if (block?.type === 'text' && typeof block.text === 'string' && block.text) parts.push(block.text);
+    if (block?.type !== 'image-ref') continue;
+    parts.push('[image]');
+    if (typeof block.path === 'string') {
+      refs.push({ path: block.path, alt: typeof block.alt === 'string' && block.alt ? block.alt : null });
+    }
+  }
+  const text = parts.join('\n').trim();
+  return text ? { role: body.role, text, refs } : null;
+}
 
 export class OrcaWriteError extends Error {
   readonly code: 'write_unavailable' | 'orca_failed' | 'unknown_result' | 'not_found';
@@ -311,6 +345,30 @@ export function createOrcaWrite(file = DEVICE_FILE): OrcaWrite {
     });
   }
   return {
+    async history(chatId, messageCount, signal) {
+      const budget = AbortSignal.any([signal, AbortSignal.timeout(3_000)]);
+      return withChat(chatId, budget, async (call, sessionId) => {
+        let cursor: HistoryCursor | undefined;
+        const messages: HistoryMessage[] = [];
+        while (messages.length < messageCount) {
+          const result = await call<{
+            ok: boolean; page?: {
+              sessionId: string; items: HistoryItem[]; hasOlder: boolean; window: { oldest?: HistoryCursor };
+            };
+          }>('agentSession.history', { sessionId, limit: 100, ...(cursor
+            ? { direction: 'before', cursor }
+            : { direction: 'tail' }) });
+          const page = result?.page;
+          if (result?.ok !== true || page?.sessionId !== sessionId || !Array.isArray(page.items)) return [];
+          const oldest = page.window?.oldest;
+          if (cursor && (!oldest || oldest.epoch !== cursor.epoch || oldest.sequence >= cursor.sequence)) return [];
+          messages.unshift(...page.items.map(historyMessage).filter(message => message !== null));
+          if (!page.hasOlder || !oldest) break;
+          cursor = oldest;
+        }
+        return messages;
+      });
+    },
     async start(botId, text, signal, uploads = [], choice = {}) {
       const device = readDevice(file);
       return withOrcaDevice(device, signal, async call => {

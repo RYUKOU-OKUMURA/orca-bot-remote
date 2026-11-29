@@ -8,10 +8,12 @@ import { modelOptions, parseCommand } from './commands.ts';
 import { createTasks, TasksError } from './tasks.ts';
 import { createAppRelease } from './app-release.ts';
 import { createEvents } from './events.ts';
+import { createChatImages } from './chat-images.ts';
 
 const BOTS = /^\/api\/bots$/;
 const CHATS = /^\/api\/bots\/([^/]+)\/chats$/;
 const CHAT_ACTION = /^\/api\/bots\/([^/]+)\/chats\/([^/]+)\/(messages|commands|command|attachments)$/;
+const CHAT_IMAGE = /^\/api\/bots\/([^/]+)\/chats\/([^/]+)\/images\/([^/]+)$/;
 const ITEMS = /^\/api\/items$/;
 const ITEM = /^\/api\/items\/([^/]+)\/([^/]+)$/;
 const ANSWER = /^\/api\/items\/([^/]+)\/([^/]+)\/answer$/;
@@ -139,6 +141,7 @@ export function createApi({ orcaBin, digest, summaryId, write = createOrcaWrite(
   orcaBin: string; digest: Buffer; summaryId?: string; write?: OrcaWrite; shutdownSignal?: AbortSignal; appDir?: string;
   pollIntervalMs?: number; keepaliveIntervalMs?: number; tasksFile?: string;
 }, requestTimeoutMs = 55_000) {
+  const chatImages = createChatImages();
   const appRelease = createAppRelease(appDir);
   const tasks = createTasks(tasksFile);
   const events = createEvents(orcaBin, summaryId, requestTimeoutMs, tasks.list, pollIntervalMs, keepaliveIntervalMs);
@@ -199,6 +202,7 @@ export function createApi({ orcaBin, digest, summaryId, write = createOrcaWrite(
 
     const chats = CHATS.exec(path);
     const action = CHAT_ACTION.exec(path);
+    const image = CHAT_IMAGE.exec(path);
     const route = action?.[3];
     const messages = route === 'messages';
     const upload = route === 'attachments';
@@ -220,6 +224,7 @@ export function createApi({ orcaBin, digest, summaryId, write = createOrcaWrite(
     else if (botOptions) logPath = '/api/bots/:bot/options';
     else if (bots) logPath = '/api/bots';
     else if (chats) logPath = '/api/bots/:bot/chats';
+    else if (image) logPath = '/api/bots/:bot/chats/:chat/images/:id';
     else if (action) logPath = '/api/bots/:bot/chats/:chat/' + route;
     else if (items) logPath = '/api/items';
     else if (item) logPath = '/api/items/:bot/:number';
@@ -247,6 +252,13 @@ export function createApi({ orcaBin, digest, summaryId, write = createOrcaWrite(
     if (app) return send(200, { app: await appRelease.metadata() });
     if (apk) {
       if (!await appRelease.download(response)) send(404, notFound);
+      return;
+    }
+
+    if (image) {
+      if (!await chatImages.download(decode(image[1]), decode(image[2]), image[3], response)) {
+        send(404, notFound);
+      }
       return;
     }
 
@@ -439,7 +451,7 @@ export function createApi({ orcaBin, digest, summaryId, write = createOrcaWrite(
       if (chats) return send(200, { chats: await orca.chats(bot) });
 
       const result = messages
-        ? await orca.messages(bot, chatId, messageLimit(query))
+        ? await orca.messages(bot, chatId, messageLimit(query), write.history, chatImages)
         : await orca.item(bot, number);
       return result ? send(200, result) : send(404, notFound);
     } catch (error) {

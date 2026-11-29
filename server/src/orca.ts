@@ -2,6 +2,8 @@ import { spawn } from 'node:child_process';
 import { readdir, readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { textImageRefs, type ChatImage, type createChatImages } from './chat-images.ts';
+import type { OrcaWrite } from './orca-write.ts';
 
 const maxOutputBytes = 4 * 1024 * 1024;
 const activeStops = new Set<() => Promise<void>>();
@@ -92,7 +94,8 @@ type Worktree = {
 };
 type WorkLabel = { title: string; tool: string | null };
 type ActiveWork = { chats: Map<string, WorkLabel>; workers: WorkLabel[] };
-type Entry = { kind: 'message'; role: string; text: string } | { kind: 'tool'; name: string; state?: string | null };
+type Message = { kind: 'message'; role: string; text: string; images?: ChatImage[] };
+type Entry = Message | { kind: 'tool'; name: string; state?: string | null };
 type Item = {
   uid: string; number: number; title: string; status: string; owner: { botId: string };
   chat?: { id: string }; lastActivityAt?: number; question?: { eventId: string };
@@ -457,7 +460,9 @@ export function createOrca(orcaBin: string, summaryId: string | undefined, signa
         lastAsked: chat.lastAsked ?? null, lastSaid: chat.lastSaid ?? null
       }));
     },
-    async messages(bot: Bot, chatId: string, limit: number) {
+    async messages(
+      bot: Bot, chatId: string, limit: number, history: OrcaWrite['history'], images: ReturnType<typeof createChatImages>
+    ) {
       if (!await findChat(bot, chatId, true)) return null;
 
       const [{ state, entries }, activity] = await Promise.all([
@@ -469,15 +474,31 @@ export function createOrca(orcaBin: string, summaryId: string | undefined, signa
         if (!workers.some(existing => existing.title === worker.title)) workers.push(worker);
         if (workers.length === 10) break;
       }
-      return {
-        state: state ?? null,
-        activeWorkers: workers,
-        entries: entries.flatMap((entry): Entry[] => {
-          if (entry.kind === 'message') return [{ kind: entry.kind, role: entry.role, text: entry.text }];
-          if (entry.kind === 'tool') return [{ kind: entry.kind, name: entry.name, state: entry.state ?? null }];
-          return [];
-        })
-      };
+      const messages = entries.filter(entry => entry.kind === 'message');
+      const firstMarker = messages.findIndex(entry => entry.text.includes('[image]'));
+      const structured = firstMarker < 0 ? [] :
+        await history(chatId, messages.length - firstMarker, signal).catch(() => []);
+      const overlap = Math.min(messages.length, structured.length);
+      const suffix = structured.slice(structured.length - overlap);
+      const offset = messages.length - overlap;
+      // If Orca changed while the two reads ran, omit refs when their message suffix cannot be matched.
+      const matched = suffix.every(({ role, text }, index) =>
+        role === messages[offset + index].role && text === messages[offset + index].text);
+
+      const result: Entry[] = [];
+      let index = 0;
+      for (const entry of entries) {
+        if (entry.kind === 'tool') result.push({ kind: entry.kind, name: entry.name, state: entry.state ?? null });
+        if (entry.kind !== 'message') continue;
+        const refs = matched ? suffix[index - offset]?.refs ?? [] : [];
+        index++;
+        const found = await images.issue(bot.name, chatId, [...textImageRefs(entry.text), ...refs]);
+        result.push({
+          kind: entry.kind, role: entry.role, text: entry.text,
+          ...(found.length ? { images: found } : {})
+        });
+      }
+      return { state: state ?? null, activeWorkers: workers, entries: result };
     },
     async items() {
       const lists = await Promise.all((await listBots()).map(async bot =>

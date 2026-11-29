@@ -94,14 +94,34 @@ export function inlineUploads(entries: unknown, jsonBytes: number): Upload[] {
   return uploads;
 }
 
-export function attachmentKind(name: string, mime: string | undefined, first: Buffer): Attachment['kind'] {
-  if (/\.(png|jpe?g|gif|webp|hei[cf]|avif|bmp)$/i.test(name) ||
-      /^image\/(?:png|jpeg|gif|webp|hei[cf]|avif|(?:x-ms-)?bmp)$/i.test(mime?.split(';')[0].trim() ?? '')) return 'image';
+const imageTypes = {
+  png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp',
+  bmp: 'image/bmp', heic: 'image/heic', heif: 'image/heif', avif: 'image/avif'
+} as const;
+
+export function rasterExtensionType(name: string) {
+  const dot = name.lastIndexOf('.');
+  if (dot < 0) return undefined;
+  const extension = name.slice(dot + 1).toLowerCase();
+  return Object.hasOwn(imageTypes, extension) ? imageTypes[extension as keyof typeof imageTypes] : undefined;
+}
+
+export function rasterHeaderType(first: Buffer) {
   const header = first.toString('latin1', 0, 12);
-  return header.startsWith('\x89PNG\r\n\x1a\n') || header.startsWith('\xff\xd8\xff') ||
-    /^GIF8[79]a/.test(header) || header.startsWith('BM') ||
-    (header.startsWith('RIFF') && header.slice(8) === 'WEBP') ||
-    /^ftyp(?:hei[cf]|heix|hevc|hevx|mif1|msf1|avif|avis)$/.test(header.slice(4)) ? 'image' : 'file';
+  if (header.startsWith('\x89PNG\r\n\x1a\n')) return imageTypes.png;
+  if (header.startsWith('\xff\xd8\xff')) return imageTypes.jpeg;
+  if (/^GIF8[79]a/.test(header)) return imageTypes.gif;
+  if (header.startsWith('BM')) return imageTypes.bmp;
+  if (header.startsWith('RIFF') && header.slice(8) === 'WEBP') return imageTypes.webp;
+  if (/^ftyp(?:heic|heix|hevc|hevx)$/.test(header.slice(4))) return imageTypes.heic;
+  if (/^ftyp(?:heif|mif1|msf1)$/.test(header.slice(4))) return imageTypes.heif;
+  if (/^ftypavi[fs]$/.test(header.slice(4))) return imageTypes.avif;
+}
+
+export function attachmentKind(name: string, mime: string | undefined, first: Buffer): Attachment['kind'] {
+  return rasterExtensionType(name) ||
+    /^image\/(?:png|jpeg|gif|webp|hei[cf]|avif|(?:x-ms-)?bmp)$/i.test(mime?.split(';')[0].trim() ?? '') ||
+    rasterHeaderType(first) ? 'image' : 'file';
 }
 
 // uploadStart requires a length even when HTTP uses chunked transfer. An unlinked private file bounds RAM.

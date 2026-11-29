@@ -1,0 +1,96 @@
+import assert from 'node:assert/strict';
+import { mkdir, mkdtemp, rm, symlink, truncate, writeFile } from 'node:fs/promises';
+import { homedir, tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test, type TestContext } from 'node:test';
+import { pathToFileURL } from 'node:url';
+import { maxUploadBytes } from '../src/attachments.ts';
+import { createChatImages, textImageRefs } from '../src/chat-images.ts';
+
+const png = Buffer.from('89504e470d0a1a0a', 'hex');
+const ref = (path: string) => ({ path, alt: null });
+
+async function sandbox(t: TestContext) {
+  const dir = await mkdtemp(join(tmpdir(), 'orca-chat-images-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const root = join(dir, 'Downloads');
+  await mkdir(root);
+  return { dir, root, images: createChatImages([root]) };
+}
+
+test('Markdown 画像、file URL のリンク、バッククォート内の画像パスを抽出する', () => {
+  const home = homedir();
+  const japanese = join(home, 'Downloads', '朝のAIニュース_2026-11-28_サムネイル.jpg');
+  const withSpace = join(home, 'Library', 'Application Support', 'スクショ (1).png');
+  assert.deepEqual(textImageRefs([
+    '![表紙](~/Downloads/%E8%A1%A8%E7%B4%99.png)',
+    `![確認画像](<${withSpace}>)`,
+    `[確認](${pathToFileURL(withSpace).href} "タイトル")`,
+    `![添付](${pathToFileURL(japanese).href})`,
+    '`~/Downloads/朝のAIニュース_2026-11-28_サムネイル.jpg`',
+    '`/tmp/test.webp`', '![alt](/tmp/test.avif)'
+  ].join('\n')), [
+    { path: join(home, 'Downloads', '表紙.png'), alt: '表紙' },
+    { path: withSpace, alt: '確認画像' },
+    { path: withSpace, alt: '確認' },
+    { path: japanese, alt: '添付' },
+    ref(japanese), ref('/tmp/test.webp'), { path: '/tmp/test.avif', alt: 'alt' }
+  ]);
+});
+
+test('生パス、相対パス、外部 URL、通常のリンク、SVG、トラバーサルは抽出しない', () => {
+  assert.deepEqual(textImageRefs([
+    '/tmp/raw.png', '~/Downloads/raw.png', '![相対](image.png)', '[普通](/tmp/image.png)',
+    '![外部](https://example.com/image.png)', '![遠隔](file://example.com/tmp/image.png)',
+    '`file:///tmp/image.png`', '`~/Downloads/image.svg`',
+    '![親](/tmp/x/../image.png)', '![符号化](file:///tmp/x/%2e%2e/image.png)'
+  ].join('\n')), []);
+});
+
+test('許可ルートと画像を realpath で解決し、同じファイルをメッセージ内で1件にまとめる', async t => {
+  const { dir, root } = await sandbox(t);
+  const file = join(root, '画像.png');
+  const alias = join(root, 'alias.png');
+  const linkRoot = join(dir, 'linked-root');
+  await writeFile(file, png);
+  await symlink(file, alias);
+  await symlink(root, linkRoot);
+  const images = createChatImages([linkRoot]);
+  const issued = await images.issue('bot', 'chat', [ref(alias), { path: file, alt: '表紙' }]);
+  assert.equal(issued.length, 1);
+  assert.match(issued[0].id, /^[a-f0-9]{32}$/);
+  assert.deepEqual(issued[0], { id: issued[0].id, name: '画像.png', alt: '表紙' });
+  assert.equal((await images.issue('bot', 'chat', [ref(file)]))[0].id, issued[0].id);
+  assert.notEqual((await images.issue('other', 'chat', [ref(file)]))[0].id, issued[0].id);
+  assert.notEqual((await images.issue('bot', 'other', [ref(file)]))[0].id, issued[0].id);
+});
+
+test('許可外、同じ接頭辞、親ディレクトリ参照、symlink 脱出を発行時に拒否する', async t => {
+  const { dir, root, images } = await sandbox(t);
+  const sibling = root + '2';
+  await mkdir(sibling);
+  const outside = join(dir, 'outside.png');
+  const near = join(sibling, 'near.png');
+  const inside = join(root, 'inside.png');
+  const escape = join(root, 'escape.png');
+  await Promise.all([outside, near, inside].map(path => writeFile(path, png)));
+  await symlink(outside, escape);
+  assert.deepEqual(await images.issue('bot', 'chat', [outside, near, escape, root + '/../Downloads/inside.png'].map(ref)), []);
+});
+
+test('SVG、偽装拡張子、ディレクトリ、20 MiB を超える画像を発行しない', async t => {
+  const { root, images } = await sandbox(t);
+  const svg = join(root, 'vector.svg');
+  const wrong = join(root, 'wrong.png');
+  const mismatch = join(root, 'mismatch.jpg');
+  const directory = join(root, 'folder.png');
+  const large = join(root, 'large.png');
+  await Promise.all([
+    writeFile(svg, '<svg/>'), writeFile(wrong, '<svg/>'), writeFile(mismatch, png),
+    mkdir(directory), writeFile(large, png)
+  ]);
+  await truncate(large, maxUploadBytes);
+  assert.equal((await images.issue('bot', 'chat', [ref(large)])).length, 1);
+  await truncate(large, maxUploadBytes + 1);
+  assert.deepEqual(await images.issue('bot', 'chat', [svg, wrong, mismatch, directory, large].map(ref)), []);
+});
