@@ -162,6 +162,28 @@ MESSAGES[IMAGES_ID] = ("done", [
     {"kind": "message", "role": "assistant", "text": "[image]",
      "images": [{"id": "a" * 32, "name": "thumb-wide.png", "alt": None}]},
 ])
+# A working chat that gains a tool row or an image message every few seconds after it is first opened.
+GROWING_ID = "00000000-0000-4000-8000-000000000010"
+GROWING_STARTED = []
+CHATS[BOT].append({
+    "id": GROWING_ID, "title": "スライドの確認（作業中）", "home": False,
+    "lastActivityAt": START_MS - 40 * 60_000, "lastSaid": "スライドを1枚ずつ確認しています。",
+})
+MESSAGES[GROWING_ID] = ("working", [
+    {"kind": "message", "role": "assistant", "text": "1枚目です。\n[image]",
+     "images": [{"id": "b" * 32, "name": "slide-01.png", "alt": None}]},
+])
+
+
+def growing_entries():
+    if not GROWING_STARTED:
+        GROWING_STARTED.append(time.monotonic())
+    added = min(60, int((time.monotonic() - GROWING_STARTED[0]) / 4))
+    extra = [{"kind": "tool", "name": "スライドを書き出し", "state": "done"} if n % 2 == 0 else
+             {"kind": "message", "role": "assistant", "text": f"{n // 2 + 2}枚目です。\n[image]",
+              "images": [{"id": "a" * 32 if n % 4 == 1 else "b" * 32, "name": f"slide-{n // 2 + 2:02}.png", "alt": None}]}
+             for n in range(added)]
+    return MESSAGES[GROWING_ID][1] + extra
 
 LOCK = Lock()
 WORKING_UNTIL = {}
@@ -323,7 +345,7 @@ class MockHandler(BaseHTTPRequestHandler):
             self.events()
             return
         if path[:4] == ["api", "bots", BOT, "chats"] and path[5:6] == ["images"] and len(path) == 7:
-            body = IMAGES.get(path[6]) if path[4] == IMAGES_ID else None
+            body = IMAGES.get(path[6]) if path[4] in (IMAGES_ID, GROWING_ID) else None
             if body is None:
                 self.reply(404, {"error": "not_found"})
                 return
@@ -350,7 +372,8 @@ class MockHandler(BaseHTTPRequestHandler):
                 case ["api", "bots", name, "chats", chat_id, "messages"] if any(
                     chat["id"] == chat_id for chat in CHATS.get(name, [])
                 ):
-                    state, entries = chat_state(chat_id), MESSAGES[chat_id][1]
+                    state = chat_state(chat_id)
+                    entries = growing_entries() if chat_id == GROWING_ID else MESSAGES[chat_id][1]
                     limit = parse_qs(url.query).get("limit", ["100"])[0]
                     try:
                         limit = max(1, min(100, int(limit)))
