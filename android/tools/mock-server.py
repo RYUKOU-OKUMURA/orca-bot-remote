@@ -5,7 +5,9 @@ import base64
 import hmac
 import json
 import mimetypes
+import struct
 import time
+import zlib
 from threading import Lock
 from uuid import uuid4
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -124,6 +126,42 @@ CHATS["文字起こし担当"].append({
     "lastActivityAt": CHATS["文字起こし担当"][0]["lastActivityAt"], "lastSaid": TRANSCRIPT_REPLY,
 })
 MESSAGES[TRANSCRIPT_ID] = ("done", [{"kind": "message", "role": "assistant", "text": TRANSCRIPT_REPLY}])
+
+
+
+def png(width, height, top, bottom):
+    """A vertical gradient with a grid, enough to see the aspect ratio and pinch zoom."""
+    rows = []
+    for y in range(height):
+        color = bytes(round(a + (b - a) * y / max(1, height - 1)) for a, b in zip(top, bottom))
+        line = bytearray(color * width)
+        if y % 100 < 4:
+            line[:] = b"\xff" * (3 * width)
+        else:
+            for x in range(0, width, 100):
+                line[3 * x:3 * x + 12] = b"\xff" * 12
+        rows.append(b"\0" + bytes(line))
+    chunk = lambda kind, data: struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)) +
+            chunk(b"IDAT", zlib.compress(b"".join(rows), 1)) + chunk(b"IEND", b""))
+
+
+IMAGES_ID = "00000000-0000-4000-8000-000000000009"
+IMAGES = {"a" * 32: png(1600, 900, (234, 120, 60), (60, 40, 120)),
+          "b" * 32: png(1080, 2400, (40, 110, 160), (230, 230, 210))}
+CHATS[BOT].append({
+    "id": IMAGES_ID, "title": "サムネイルの確認", "home": False,
+    "lastActivityAt": START_MS - 30 * 60_000, "lastSaid": "サムネイルを2案作りました。",
+})
+MESSAGES[IMAGES_ID] = ("done", [
+    {"kind": "message", "role": "user", "text": "[image]\nこのスクショの雰囲気でサムネイルを作って",
+     "images": [{"id": "c" * 32, "name": "スクリーンショット 2026-11-29.png", "alt": None}]},
+    {"kind": "message", "role": "assistant", "text": "サムネイルを2案作りました。\n[image]\n[image]\n横長が YouTube 用、縦長がショート用です。",
+     "images": [{"id": "a" * 32, "name": "thumb-wide.png", "alt": "横長のサムネイル"},
+                {"id": "b" * 32, "name": "thumb-tall.png", "alt": None}]},
+    {"kind": "message", "role": "assistant", "text": "[image]",
+     "images": [{"id": "a" * 32, "name": "thumb-wide.png", "alt": None}]},
+])
 
 LOCK = Lock()
 WORKING_UNTIL = {}
@@ -283,6 +321,18 @@ class MockHandler(BaseHTTPRequestHandler):
         path = [unquote(part) for part in url.path.split("/")[1:]]
         if path == ["api", "events"]:
             self.events()
+            return
+        if path[:4] == ["api", "bots", BOT, "chats"] and path[5:6] == ["images"] and len(path) == 7:
+            body = IMAGES.get(path[6]) if path[4] == IMAGES_ID else None
+            if body is None:
+                self.reply(404, {"error": "not_found"})
+                return
+            time.sleep(0.5)
+            self.send_response(200)
+            self.send_header("Content-Type", "image/png")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
             return
         with LOCK:
             match path:
