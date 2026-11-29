@@ -487,6 +487,7 @@ internal fun ConversationScreen(
     val scope = rememberCoroutineScope()
     var switching by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
+    val fetchImage: ImageFetcher = remember(api, bot, chatId) { { id -> api.image(bot, chatId, id) } }
     val pending = sender.pendingMessage
     val pendingStatus = pendingState(
         sender.sending, sender.error != null || sender.pendingAttachmentError != null,
@@ -554,7 +555,7 @@ internal fun ConversationScreen(
                         }
                         items(result.entries.asReversed()) { entry ->
                             when (entry) {
-                                is Entry.Message -> MessageBubble(entry)
+                                is Entry.Message -> MessageBubble(entry, fetchImage)
                                 is Entry.Tool -> Row(
                                     Modifier.fillMaxWidth().padding(horizontal = OrcaGap),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -651,8 +652,11 @@ private fun PendingBubble(message: PendingMessage, state: PendingState, reason: 
 }
 
 @Composable
-private fun MessageBubble(message: Entry.Message) {
-    MessageBubble(remember(message) { presentMessage(message.role, message.text) })
+private fun MessageBubble(message: Entry.Message, fetchImage: ImageFetcher) {
+    val presentation = remember(message) { presentMessage(message.role, message.text, message.images.isNotEmpty()) }
+    MessageBubble(presentation, images = if (message.images.isEmpty()) null else {
+        { ChatImages(message.images, fetchImage) }
+    })
 }
 
 private fun conversationSendError(error: ApiError) = when (error) {
@@ -662,7 +666,11 @@ private fun conversationSendError(error: ApiError) = when (error) {
 }
 
 @Composable
-private fun MessageBubble(presentation: MessagePresentation, status: String? = null) {
+private fun MessageBubble(
+    presentation: MessagePresentation,
+    status: String? = null,
+    images: (@Composable () -> Unit)? = null,
+) {
     val owner = presentation.kind == MessageKind.OWNER
     val colors = MaterialTheme.colorScheme
     Box(Modifier.fillMaxWidth()) {
@@ -691,7 +699,11 @@ private fun MessageBubble(presentation: MessagePresentation, status: String? = n
                     color = colors.onSurfaceVariant,
                 )
                 presentation.subject?.let { SelectionContainer { Text(it, style = MaterialTheme.typography.titleSmall) } }
-                if (owner) SelectionContainer { Text(presentation.body) } else MarkdownText(presentation.body)
+                // An image-only message has no text left once its "[image]" lines are dropped.
+                if (images == null || presentation.body.isNotBlank()) {
+                    if (owner) SelectionContainer { Text(presentation.body) } else MarkdownText(presentation.body)
+                }
+                images?.invoke()
                 status?.let {
                     Text(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                         style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
