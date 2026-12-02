@@ -389,24 +389,29 @@ export function createOrca(orcaBin: string, summaryId: string | undefined, signa
         for (const bot of bots) results.push(await readBot(bot));
         return results;
       }
-      async function detailsByBot() {
-        const activity = await activeWorkByBot(true);
-        const chats = await readEachBot(bot => latestChat(bot, true));
-        return { activity, chats };
-      }
-      const [lists, details] = await Promise.all([readEachBot(openItems), detailsByBot().catch(() => null)]);
+      const activityRequest = activeWorkByBot(true).catch(() => null);
+      const chatsRequest = activityRequest
+        .then(activity => activity && readEachBot(bot => latestChat(bot, true)))
+        .catch(() => null);
+      const [lists, activity, chats] = await Promise.all([readEachBot(openItems), activityRequest, chatsRequest]);
       const waiting = lists.map(items => items.filter(item => item.status === 'needs_you'));
       return {
         board: lists.flatMap((items, i) => items.map(item =>
           [bots[i].name, item.number, item.status, item.lastActivityAt ?? null, item.title, item.chat?.id ?? null])),
         items: waiting.flatMap((items, i) => items.map(item =>
           [bots[i].name, item.number, item.status, item.lastActivityAt ?? null])),
-        bots: details && bots.map((bot, i) => {
-          const chat = details.chats[i];
-          const work = details.activity.get(bot.name);
+        sessions: activity && bots.flatMap(bot => {
+          const work = activity.get(bot.name);
+          return [
+            ...Array.from(work?.chats.entries() ?? [], ([id, { title }]) => [bot.id, id, title]),
+            ...(work?.workers ?? []).map(({ title }) => [bot.id, null, title])
+          ];
+        }),
+        bots: activity && chats && bots.map((bot, i) => {
+          const chat = chats[i];
+          const work = activity.get(bot.name);
           return [bot.id, chat?.lastActivityAt ?? null, chat?.lastSaid ?? null, waiting[i].length,
-            activeWorkTitle(work), Array.from(work?.chats.entries() ?? []).sort(([a], [b]) => a.localeCompare(b)),
-            (work?.workers ?? []).map(worker => JSON.stringify(worker)).sort()];
+            activeWorkTitle(work), Array.from(work?.chats.keys() ?? []).sort()];
         })
       };
     },

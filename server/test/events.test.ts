@@ -190,12 +190,12 @@ test('one poller broadcasts only changed fields and retains good values across C
   assert.deepEqual(changes(first.frames), changes(second.frames));
 });
 
-test('events detect session and tool changes while the bot remains working', async t => {
+test('events detect session and title changes while the bot remains working', async t => {
   const { connect, bin, calls } = await fixture(t);
-  function setSessions(chatIds: string[], tool: string) {
+  function setSessions(chatIds: string[], title: string) {
     writeFileSync(bin + '.ps-result', JSON.stringify({ worktrees: [{
       bot: 'メインBot', botHome: true,
-      agents: chatIds.map(orcaSessionId => ({ state: 'working', orcaSessionId, toolName: tool }))
+      agents: chatIds.map(orcaSessionId => ({ state: 'working', orcaSessionId, taskTitle: title }))
     }] }));
     clearReadCache();
   }
@@ -214,7 +214,16 @@ test('events detect session and tool changes while the bot remains working', asy
   await until(() => changes().length >= 2);
   setSessions(['second'], 'Edit');
   await until(() => changes().length >= 3);
-  assert.ok(changes().every(frame => JSON.parse(frame.split('\ndata: ')[1]).bots));
+  writeFileSync(bin + '.fail-chats', '');
+  setSessions(['second'], 'Read');
+  await until(() => changes().length >= 4);
+  assert.deepEqual(changes().map(frame => {
+    const { bots, board } = JSON.parse(frame.split('\ndata: ')[1]);
+    return { bots, board };
+  }), [
+    { bots: true, board: false }, { bots: false, board: true },
+    { bots: true, board: false }, { bots: false, board: true }
+  ]);
 });
 
 test('a task write notifies connected clients before the next poll', async t => {

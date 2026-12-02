@@ -2,7 +2,7 @@ import type { ServerResponse } from 'node:http';
 import { createOrca } from './orca.ts';
 import type { MemoTask } from './tasks.ts';
 
-type Snapshot = { items?: string; summary?: number | null; bots?: string; board?: string; memoTasks?: string };
+type Snapshot = { items?: string; summary?: number | null; bots?: string; board?: string; sessions?: string; memoTasks?: string };
 
 // A different CLI listing order alone is not a change.
 function digest(rows: unknown[][]) {
@@ -62,6 +62,7 @@ export function createEvents(orcaBin: string, summaryId: string | undefined, rea
     const next: Snapshot = {
       memoTasks: memoTasks ?? previous.memoTasks,
       board: rows ? digest(rows.board) : previous.board,
+      sessions: rows?.sessions ? digest(rows.sessions) : previous.sessions,
       items: rows ? digest(rows.items) : previous.items,
       bots: rows?.bots ? digest(rows.bots) : previous.bots,
       summary: summary === undefined ? previous.summary : summary
@@ -75,6 +76,8 @@ export function createEvents(orcaBin: string, summaryId: string | undefined, rea
     };
     // The board response carries memoTasks, so clients that only watch board still refresh it.
     if (changes.memoTasks) changes.board = true;
+    // Bot changes already refresh the board. Session titles can change independently.
+    if (!changes.bots && previous.sessions !== undefined && previous.sessions !== next.sessions) changes.board = true;
     if (changes.items || changes.summary || changes.bots || changes.board) change(changes);
     last = next;
     timer = setTimeout(poll, pollIntervalMs);
