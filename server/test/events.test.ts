@@ -190,6 +190,33 @@ test('one poller broadcasts only changed fields and retains good values across C
   assert.deepEqual(changes(first.frames), changes(second.frames));
 });
 
+test('events detect session and tool changes while the bot remains working', async t => {
+  const { connect, bin, calls } = await fixture(t);
+  function setSessions(chatIds: string[], tool: string) {
+    writeFileSync(bin + '.ps-result', JSON.stringify({ worktrees: [{
+      bot: 'メインBot', botHome: true,
+      agents: chatIds.map(orcaSessionId => ({ state: 'working', orcaSessionId, toolName: tool }))
+    }] }));
+    clearReadCache();
+  }
+  const polls = () => calls().split('automations runs').length - 1;
+  setSessions(['first'], 'Read');
+  const { frames } = await connect();
+  await until(() => polls() >= 3);
+  const changes = () => frames.filter(frame => frame.startsWith('event: change'));
+  setSessions(['first', 'second'], 'Read');
+  await until(() => changes().length >= 1);
+  setSessions(['second', 'first'], 'Read');
+  const before = polls();
+  await until(() => polls() >= before + 3);
+  assert.equal(changes().length, 1);
+  setSessions(['first', 'second'], 'Edit');
+  await until(() => changes().length >= 2);
+  setSessions(['second'], 'Edit');
+  await until(() => changes().length >= 3);
+  assert.ok(changes().every(frame => JSON.parse(frame.split('\ndata: ')[1]).bots));
+});
+
 test('a task write notifies connected clients before the next poll', async t => {
   const { connect, server, calls } = await fixture(t, undefined, 60_000);
   const { frames } = await connect();

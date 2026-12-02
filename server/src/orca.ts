@@ -405,7 +405,8 @@ export function createOrca(orcaBin: string, summaryId: string | undefined, signa
           const chat = details.chats[i];
           const work = details.activity.get(bot.name);
           return [bot.id, chat?.lastActivityAt ?? null, chat?.lastSaid ?? null, waiting[i].length,
-            activeWorkTitle(work) !== null];
+            activeWorkTitle(work), Array.from(work?.chats.entries() ?? []).sort(([a], [b]) => a.localeCompare(b)),
+            (work?.workers ?? []).map(worker => JSON.stringify(worker)).sort()];
         })
       };
     },
