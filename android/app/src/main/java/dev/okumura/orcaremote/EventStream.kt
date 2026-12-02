@@ -1,6 +1,9 @@
 package dev.okumura.orcaremote
 
 import java.io.BufferedReader
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.onSubscription
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
 
@@ -30,24 +33,57 @@ internal suspend fun readEvents(reader: BufferedReader, receive: suspend (Stream
 }
 
 @Serializable private data class ReadyEvent(val at: Long)
-@Serializable private data class ChangeEvent(val items: Boolean, val summary: Boolean, val bots: Boolean, val at: Long, val board: Boolean = false)
+@Serializable internal data class ChangeEvent(
+    val items: Boolean,
+    val summary: Boolean,
+    val bots: Boolean,
+    val at: Long,
+    val board: Boolean = false,
+    val memoTasks: Boolean = false,
+)
 
 internal enum class SyncTarget { NOTIFICATIONS, BOARD, BOTH }
 
-internal fun StreamEvent.syncTarget(): SyncTarget? = try {
+internal fun StreamEvent.changes(): ChangeEvent? = try {
     when (event) {
-        "ready" -> apiJson.decodeFromString<ReadyEvent>(data).let { SyncTarget.BOTH }
-        "change" -> with(apiJson.decodeFromString<ChangeEvent>(data)) {
-            when {
-                bots || (board && (items || summary)) -> SyncTarget.BOTH
-                board -> SyncTarget.BOARD
-                items || summary -> SyncTarget.NOTIFICATIONS
-                else -> null
-            }
-        }
+        "ready" -> apiJson.decodeFromString<ReadyEvent>(data).let { allChanges.copy(at = it.at) }
+        "change" -> apiJson.decodeFromString<ChangeEvent>(data)
         else -> null
     }
 } catch (_: SerializationException) { null }
+
+internal fun ChangeEvent.syncTarget(): SyncTarget? = when {
+    bots || (board && (items || summary)) -> SyncTarget.BOTH
+    board -> SyncTarget.BOARD
+    items || summary -> SyncTarget.NOTIFICATIONS
+    else -> null
+}
+
+internal enum class ScreenUpdates {
+    BOTS, ITEMS, SUMMARY, TASKS;
+
+    fun affected(change: ChangeEvent): Boolean = when (this) {
+        BOTS -> change.bots || change.items
+        ITEMS -> change.items
+        SUMMARY -> change.summary
+        TASKS -> change.memoTasks
+    }
+}
+
+private val allChanges = ChangeEvent(items = true, summary = true, bots = true, at = 0, board = true, memoTasks = true)
+
+internal object ForegroundUpdates {
+    private val changes = MutableSharedFlow<Pair<Connection, ChangeEvent>>()
+
+    suspend fun publish(connection: Connection, change: ChangeEvent) {
+        // Deliver before screen-specific conflation, so unrelated flags cannot replace this update.
+        changes.emit(connection to change)
+    }
+
+    fun forScreen(connection: Connection, updates: ScreenUpdates) = changes
+        .onSubscription { emit(connection to allChanges) }
+        .filter { (source, change) -> source.matches(connection) && updates.affected(change) }
+}
 
 internal fun reconnectDelay(failures: Int) = when (failures) {
     0 -> 3_000L

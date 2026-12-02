@@ -16,6 +16,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -25,6 +26,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -70,6 +74,28 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+internal fun Lifecycle.watchBoardRefresh(refresh: () -> Unit): () -> Unit {
+    var resumed = false
+    val observer = LifecycleEventObserver { _, event ->
+        when (event) {
+            Lifecycle.Event.ON_RESUME -> {
+                resumed = true
+                refresh()
+            }
+            Lifecycle.Event.ON_PAUSE -> {
+                resumed = false
+                refresh()
+            }
+            else -> Unit
+        }
+    }
+    addObserver(observer)
+    return {
+        removeObserver(observer)
+        if (resumed) refresh()
+    }
+}
+
 internal class ConnectionStore(application: Application) : AndroidViewModel(application) {
     private val preferences = application.connectionPreferences()
     var connection by mutableStateOf(preferences.savedConnection())
@@ -96,19 +122,20 @@ internal class ConnectionStore(application: Application) : AndroidViewModel(appl
     }
 
     suspend fun save(verified: Connection) = notificationSettingsMutex.withLock {
+        val connectionChanged = !verified.matches(connection)
         val editor = preferences.edit()
             .putString("url", verified.url.toString())
             .putString("token", verified.token)
-        if (!verified.matches(connection)) {
+        if (connectionChanged) {
             editor.putString(NotificationConnectionId, java.util.UUID.randomUUID().toString())
             getApplication<Application>().getSystemService(NotificationManager::class.java).cancelAll()
         }
         if (verified.url != connection?.url) {
             editor.remove("lastMemoBot")
-            QuickMemoWidgetProvider.updateCount(getApplication(), -1)
             editor.remove(NotifiedItems).remove(NotifiedSummary).remove(SummaryInitialized).remove(ReplyHistory)
         }
         editor.apply()
+        if (connectionChanged) QuickMemoWidgetProvider.resetCount(getApplication())
         connection = verified
         updateNotificationSchedule()
     }
@@ -182,6 +209,11 @@ private fun RemoteApp(
     val context = LocalContext.current.applicationContext
     val meta = remember(connection) { context.chatMetaStore(connection?.url?.toString().orEmpty()) }
     val api = remember(connection) { connection?.let { OrcaApi(it) } }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(lifecycle, connection) {
+        val stop = connection?.let { lifecycle.watchBoardRefresh { SecretaryBoardWidgetProvider.requestRefresh(context) } }
+        onDispose { stop?.invoke() }
+    }
     val openSettings = { nav.navigate(SettingsRoute) { launchSingleTop = true } }
     val back: () -> Unit = { nav.navigateUp() }
     val openConversation = { bot: String, chatId: String, title: String ->
@@ -291,6 +323,7 @@ private fun RemoteApp(
             val (bot, number) = entry.toRoute<ItemRoute>()
             val itemsEntry = remember(entry) { runCatching { nav.getBackStackEntry<ItemsRoute>() }.getOrNull() }
             val refreshAfterAnswer: () -> Unit = {
+                SecretaryBoardWidgetProvider.requestRefresh(context)
                 nav.getBackStackEntry<HomeRoute>().savedStateHandle[RefreshCounts] = true
                 itemsEntry?.savedStateHandle?.set(RefreshItems, true)
             }

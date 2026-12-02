@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
-import { once } from 'node:events';
+import { EventEmitter, once } from 'node:events';
+import type { ServerResponse } from 'node:http';
+import { createEvents } from '../src/events.ts';
+import type { MemoTask } from '../src/tasks.ts';
 import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { get, type IncomingMessage } from 'node:http';
 import { createConnection, type AddressInfo } from 'node:net';
@@ -188,6 +191,167 @@ test('one poller broadcasts only changed fields and retains good values across C
   await until(() => polls() >= unchanged + 2);
   assert.equal(changes(first.frames).length, count);
   assert.deepEqual(changes(first.frames), changes(second.frames));
+});
+
+test('events detect session and title changes while the bot remains working', async t => {
+  const { connect, bin, calls } = await fixture(t);
+  function setSessions(chatIds: string[], title: string) {
+    writeFileSync(bin + '.ps-result', JSON.stringify({ worktrees: [{
+      bot: 'メインBot', botHome: true,
+      agents: chatIds.map(orcaSessionId => ({ state: 'working', orcaSessionId, taskTitle: title }))
+    }] }));
+    clearReadCache();
+  }
+  const polls = () => calls().split('automations runs').length - 1;
+  setSessions(['first'], 'Read');
+  const { frames } = await connect();
+  await until(() => polls() >= 3);
+  const changes = () => frames.filter(frame => frame.startsWith('event: change'));
+  setSessions(['first', 'second'], 'Read');
+  await until(() => changes().length >= 1);
+  setSessions(['second', 'first'], 'Read');
+  const before = polls();
+  await until(() => polls() >= before + 3);
+  assert.equal(changes().length, 1);
+  setSessions(['first', 'second'], 'Edit');
+  await until(() => changes().length >= 2);
+  setSessions(['second'], 'Edit');
+  await until(() => changes().length >= 3);
+  writeFileSync(bin + '.fail-chats', '');
+  setSessions(['second'], 'Read');
+  const failed = polls();
+  await until(() => polls() >= failed + 3);
+  assert.equal(changes().length, 3);
+  rmSync(bin + '.fail-chats');
+  clearReadCache();
+  await until(() => changes().length >= 4);
+  assert.deepEqual(changes().map(frame => {
+    const { bots, board } = JSON.parse(frame.split('\ndata: ')[1]);
+    return { bots, board };
+  }), [
+    { bots: true, board: false }, { bots: false, board: true },
+    { bots: true, board: false }, { bots: false, board: true }
+  ]);
+});
+
+test('events use the board title and order for running chats without another listing', async t => {
+  const { connect, bin, calls, url } = await fixture(t);
+  function setPs(chatIds: string[], taskTitle: string) {
+    writeFileSync(bin + '.ps-result', JSON.stringify({ worktrees: [{
+      bot: 'メインBot', botHome: true,
+      agents: chatIds.map(id => ({ state: 'working', orcaSessionId: id, taskTitle }))
+    }] }));
+    clearReadCache();
+  }
+  function setTitle(title: string) {
+    writeFileSync(bin + '.chats-result', JSON.stringify({ chats: [
+      { id: 'a', title, lastActivityAt: 1 }, { id: 'b', title: 'fixed', lastActivityAt: 2 }
+    ] }));
+    clearReadCache();
+  }
+  setPs(['b', 'a'], 'fallback');
+  setTitle('before');
+  const { frames } = await connect();
+  const polls = () => calls().split('automations runs').length - 1;
+  await until(() => polls() >= 3);
+  const before = polls();
+  setPs(['a', 'b'], 'different fallback');
+  await until(() => polls() >= before + 3);
+  assert.equal(frames.filter(frame => frame.startsWith('event: change')).length, 0);
+  setTitle('after');
+  await until(() => frames.some(frame => frame.includes('"board":true')));
+  const changes = frames.filter(frame => frame.startsWith('event: change'));
+  assert.equal(changes.length, 1);
+  assert.match(changes[0], /"bots":false,"board":true/);
+  assert.ok(calls().split('bot chats --bot=メインBot --json').length - 1 <= polls());
+  setPs(['b', 'a'], 'different fallback');
+  const board = await fetch(new URL('/api/board', url), { headers }).then(response => response.json());
+  assert.deepEqual(board.sessions.map((session: { chatId: string; title: string }) =>
+    [session.chatId, session.title]), [['a', 'after'], ['b', 'fixed']]);
+});
+
+test('one failed bot does not erase board titles or hide another bot rename', async t => {
+  const { connect, bin, calls } = await fixture(t);
+  writeFileSync(bin + '.ps-result', JSON.stringify({ worktrees: [
+    { bot: 'メインBot', botHome: true, agents: [{ state: 'working', orcaSessionId: 'new', taskTitle: 'ps A' }] },
+    { bot: '専門Bot', botHome: true, agents: [{ state: 'working', orcaSessionId: 'other', taskTitle: 'ps B' }] },
+  ] }));
+  function rename(title: string) {
+    writeFileSync(bin + '.other-chats-result', JSON.stringify({ chats: [{ id: 'other', title }] }));
+    clearReadCache();
+  }
+  const polls = () => calls().split('automations runs').length - 1;
+  rename('before');
+  const { frames } = await connect();
+  const changes = () => frames.filter(frame => frame.startsWith('event: change'));
+  await until(() => polls() >= 3);
+
+  writeFileSync(bin + '.fail-chats', '');
+  clearReadCache();
+  const failure = polls();
+  await until(() => polls() >= failure + 3);
+  assert.equal(changes().length, 0, 'failure alone must not replace board titles');
+
+  rename('after');
+  await until(() => changes().length === 1);
+  assert.match(changes()[0], /"bots":false,"board":true/);
+  const renamed = polls();
+  await until(() => polls() >= renamed + 3);
+  assert.equal(changes().length, 1);
+
+  rmSync(bin + '.fail-chats');
+  clearReadCache();
+  const recovered = polls();
+  await until(() => polls() >= recovered + 3);
+  assert.equal(changes().length, 1, 'recovery with the same data must not notify again');
+});
+
+test('first and second worker renames affect the bot and board separately', async t => {
+  const { connect, bin, calls } = await fixture(t);
+  function workers(first: string, second: string) {
+    writeFileSync(bin + '.ps-result', JSON.stringify({ worktrees: [{
+      bot: 'メインBot', botHome: false,
+      agents: [first, second].map(taskTitle => ({ state: 'working', taskTitle }))
+    }] }));
+    clearReadCache();
+  }
+  workers('first', 'second');
+  const { frames } = await connect();
+  await until(() => calls().split('automations runs').length >= 4);
+  workers('new first', 'second');
+  await until(() => frames.some(frame => frame.includes('"bots":true,"board":false')));
+  workers('new first', 'new second');
+  await until(() => frames.some(frame => frame.includes('"bots":false,"board":true')));
+  assert.equal(frames.filter(frame => frame.startsWith('event: change')).length, 2);
+});
+
+test('an in-flight poll cannot roll back an immediate task notification', async t => {
+  const { bin } = await fixture(t);
+  const polling = Promise.withResolvers<void>();
+  const stale = Promise.withResolvers<MemoTask[]>();
+  const newerPoll = Promise.withResolvers<void>();
+  const hold = Promise.withResolvers<MemoTask[]>();
+  let reads = 0;
+  const task = { id: 'a', title: 'new', done: false, createdAt: 1 };
+  const events = createEvents(bin, undefined, 3000, async () => {
+    switch (++reads) {
+      case 1: return [];
+      case 2: polling.resolve(); return stale.promise;
+      case 3: return [task]; // The read following a successful write.
+      default: newerPoll.resolve(); return hold.promise;
+    }
+  }, 20);
+  const frames: string[] = [];
+  const response = Object.assign(new EventEmitter(), {
+    setTimeout() {}, writeHead() {}, end() {}, write(frame: string) { frames.push(frame); return true; }
+  });
+  t.after(() => { events.close(); hold.resolve([task]); });
+  events.subscribe(response as unknown as ServerResponse);
+  await polling.promise;
+  await events.tasksChanged();
+  stale.resolve([]);
+  await newerPoll.promise;
+  assert.equal(frames.filter(frame => frame.includes('"memoTasks":true')).length, 1);
 });
 
 test('a task write notifies connected clients before the next poll', async t => {

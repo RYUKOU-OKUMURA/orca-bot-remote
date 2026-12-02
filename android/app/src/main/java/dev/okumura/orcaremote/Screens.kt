@@ -74,6 +74,7 @@ import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.launch
 
 private val ListPadding = PaddingValues(horizontal = OrcaInset, vertical = OrcaGap)
@@ -123,13 +124,40 @@ internal fun Page(
 }
 
 @Composable
-internal fun <T> screenModel(key: String? = null, refreshOnEnter: Boolean = false, fetch: suspend () -> T): ScreenModel<T> {
+internal fun <T> screenModel(key: String? = null, fetch: suspend () -> T): ScreenModel<T> {
     val model: ScreenModel<T> = viewModel(key = key) { ScreenModel(fetch) }
     LaunchedEffect(model) {
-        if (refreshOnEnter || (model.data == null && model.error == null)) model.refresh()
+        if (model.data == null && model.error == null) model.refresh()
     }
     return model
 }
+
+@Composable
+internal fun <T> liveScreenModel(
+    api: OrcaApi,
+    updates: ScreenUpdates,
+    key: String? = null,
+    fetch: suspend () -> T,
+): ScreenModel<T> {
+    val model: ScreenModel<T> = viewModel(key = key) { ScreenModel(fetch) }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(model, lifecycle, api, updates) {
+        lifecycle.collectLiveUpdates(api.connection, updates) { model.load(afterCurrent = true) }
+    }
+    return model
+}
+
+internal suspend fun Lifecycle.collectLiveUpdates(connection: Connection, updates: ScreenUpdates, refresh: suspend () -> Unit) {
+    repeatOnLifecycle(Lifecycle.State.STARTED) {
+        ForegroundUpdates.forScreen(connection, updates).conflate().collect { refresh() }
+    }
+}
+
+internal fun canAnswerItem(status: String?, error: ApiError?) =
+    status == "needs_you" && when (error) {
+        null, ApiError.CONNECTION, ApiError.TIMEOUT, ApiError.ORCA, ApiError.RESPONSE -> true
+        else -> false
+    }
 
 @Composable
 internal fun <T> DataContent(
@@ -213,23 +241,21 @@ internal fun HomeScreen(
     openChat: (String, String, String) -> Unit,
 ) {
     val context = LocalContext.current.applicationContext
-    val bots = screenModel("bots", refreshOnEnter = true) {
-        SecretaryBoardWidgetProvider.requestRefresh(context)
+    val bots = liveScreenModel(api, ScreenUpdates.BOTS, "bots") {
+        val publish = QuickMemoWidgetProvider.startCountRead(context, api.connection)
         api.bots().bots.also { list ->
             meta.observeBots(list)
-            QuickMemoWidgetProvider.updateCount(context, list.sumOf { it.needsYou })
+            publish(list.sumOf { it.needsYou })
         }
     }
-    val summary = screenModel("summary") { api.summary() }
-    val openTaskCount = screenModel("home tasks", refreshOnEnter = true) { api.tasks().tasks.count { !it.done } }
+    val summary = liveScreenModel(api, ScreenUpdates.SUMMARY, "summary") { api.summary() }
+    val openTaskCount = liveScreenModel(api, ScreenUpdates.TASKS, "home tasks") { api.tasks().tasks.count { !it.done } }
     var expandedBot by rememberSaveable { mutableStateOf<String?>(null) }
     val inlineChats = expandedBot?.let { bot ->
-        viewModel<ScreenModel<Chats>>(key = "inline chats: $bot") { ScreenModel { api.chats(bot).also { meta.observeChats(bot, it.chats) } } }
-    }
-    LaunchedEffect(inlineChats) {
-        inlineChats?.load()
+        liveScreenModel(api, ScreenUpdates.BOTS, "inline chats: $bot") { api.chats(bot).also { meta.observeChats(bot, it.chats) } }
     }
     val refresh = {
+        SecretaryBoardWidgetProvider.requestRefresh(context)
         bots.refresh()
         summary.refresh()
         openTaskCount.refresh()
@@ -379,7 +405,7 @@ internal fun ChatsScreen(
     openNewChat: () -> Unit,
     openChat: (Chat) -> Unit,
 ) {
-    val model = screenModel(refreshOnEnter = true) { api.chats(bot).also { meta.observeChats(bot, it.chats) } }
+    val model = liveScreenModel(api, ScreenUpdates.BOTS) { api.chats(bot).also { meta.observeChats(bot, it.chats) } }
     LaunchedEffect(refreshChats) {
         if (refreshChats) {
             model.load(afterCurrent = true)
@@ -520,7 +546,7 @@ internal fun ConversationScreen(
         }
     }
     ApplySharedDraft(destination, sender)
-    val model = screenModel(refreshOnEnter = true) {
+    val model = liveScreenModel(api, ScreenUpdates.BOTS) {
         val requestedAt = System.currentTimeMillis()
         ConversationSnapshot(sender.loadHistory { api.messages(bot, chatId) }, requestedAt)
     }
@@ -781,7 +807,10 @@ internal fun ItemsScreen(
     openItem: (PendingItem) -> Unit,
 ) {
     val context = LocalContext.current.applicationContext
-    val model = screenModel { api.items().also { QuickMemoWidgetProvider.updateCount(context, it.items.count { item -> item.status == "needs_you" }) } }
+    val model = liveScreenModel(api, ScreenUpdates.ITEMS) {
+        val publish = QuickMemoWidgetProvider.startCountRead(context, api.connection)
+        api.items().also { publish(it.items.count { item -> item.status == "needs_you" }) }
+    }
     val snackbar = remember { SnackbarHostState() }
     LaunchedEffect(refreshItems) {
         if (refreshItems) {
@@ -832,7 +861,7 @@ internal fun ItemScreen(
     isCurrent: Boolean,
     answered: () -> Unit,
 ) {
-    val model = screenModel { api.item(bot, number) }
+    val model = liveScreenModel(api, ScreenUpdates.ITEMS) { api.item(bot, number) }
     val sender: SendModel<Unit> = viewModel {
         SendModel(createSavedStateHandle(), onFailure = {
             if (it == ApiError.CONFLICT) {
@@ -849,7 +878,7 @@ internal fun ItemScreen(
         if (result != null && isCurrent) answered()
     }
     var choice by rememberSaveable { mutableStateOf<String?>(null) }
-    val canAnswer = model.data?.status == "needs_you" && model.error == null
+    val canAnswer = canAnswerItem(model.data?.status, model.error)
     val focus = LocalFocusManager.current
     if (canAnswer) choice?.let { label ->
         if (sender.deliveryUncertain) {

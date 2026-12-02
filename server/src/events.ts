@@ -1,8 +1,12 @@
 import type { ServerResponse } from 'node:http';
-import { createOrca } from './orca.ts';
+import { boardSessionLimit, createOrca } from './orca.ts';
 import type { MemoTask } from './tasks.ts';
 
-type Snapshot = { items?: string; summary?: number | null; bots?: string; board?: string; memoTasks?: string };
+type BotDetails = { row: unknown[]; sessions: unknown[][] };
+type Snapshot = {
+  items?: string; summary?: number | null; bots?: string; board?: string; sessions?: string; memoTasks?: string;
+  botDetails?: Map<string, BotDetails>;
+};
 
 // A different CLI listing order alone is not a change.
 function digest(rows: unknown[][]) {
@@ -28,6 +32,8 @@ export function createEvents(orcaBin: string, summaryId: string | undefined, rea
   let check: AbortController | undefined;
   let timer: NodeJS.Timeout | undefined;
   let ping: NodeJS.Timeout | undefined;
+  let taskRead = 0;
+  let latestTaskRead = 0;
 
   function stop() {
     clearTimeout(timer);
@@ -37,6 +43,7 @@ export function createEvents(orcaBin: string, summaryId: string | undefined, rea
     ping = undefined;
     check = undefined;
     last = {};
+    latestTaskRead = ++taskRead;
   }
 
   function broadcast(frame: string) {
@@ -50,6 +57,7 @@ export function createEvents(orcaBin: string, summaryId: string | undefined, rea
   async function poll() {
     const controller = new AbortController();
     check = controller;
+    const read = ++taskRead;
     const orca = createOrca(orcaBin, summaryId, controller.signal, performance.now() + readTimeoutMs);
     const [rows, summary, memoTasks] = await Promise.all([
       orca.notificationRows().catch(() => undefined),
@@ -59,11 +67,21 @@ export function createEvents(orcaBin: string, summaryId: string | undefined, rea
     if (controller.signal.aborted) return;
     controller.abort(); // Cancel sibling CLI reads left running after a failed page.
     const previous = last;
+    const freshTasks = memoTasks !== undefined && read > latestTaskRead;
+    if (freshTasks) latestTaskRead = read;
+    // An unsuccessful chat read must not replace the last visible data for that bot.
+    const botDetails = rows?.botDetails ? new Map(rows.botDetails.flatMap(([id, details]) => {
+      const known = details ?? previous.botDetails?.get(id);
+      return known ? [[id, known] as const] : [];
+    })) : previous.botDetails;
+    const knownBots = botDetails && Array.from(botDetails.values());
     const next: Snapshot = {
-      memoTasks: memoTasks ?? previous.memoTasks,
+      botDetails,
+      memoTasks: freshTasks ? memoTasks : previous.memoTasks,
       board: rows ? digest(rows.board) : previous.board,
+      sessions: knownBots && JSON.stringify(knownBots.flatMap(bot => bot.sessions).slice(0, boardSessionLimit)),
       items: rows ? digest(rows.items) : previous.items,
-      bots: rows?.bots ? digest(rows.bots) : previous.bots,
+      bots: knownBots && digest(knownBots.map(bot => bot.row)),
       summary: summary === undefined ? previous.summary : summary
     };
     const changes = {
@@ -75,6 +93,8 @@ export function createEvents(orcaBin: string, summaryId: string | undefined, rea
     };
     // The board response carries memoTasks, so clients that only watch board still refresh it.
     if (changes.memoTasks) changes.board = true;
+    // Bot changes already refresh the board. Session titles can change independently.
+    if (!changes.bots && previous.sessions !== undefined && previous.sessions !== next.sessions) changes.board = true;
     if (changes.items || changes.summary || changes.bots || changes.board) change(changes);
     last = next;
     timer = setTimeout(poll, pollIntervalMs);
@@ -106,8 +126,11 @@ export function createEvents(orcaBin: string, summaryId: string | undefined, rea
     // Called after a task write so connected apps refresh without waiting for the next poll.
     async tasksChanged() {
       if (!clients.size || last.memoTasks === undefined) return;
+      const read = ++taskRead;
       const memoTasks = await listTasks().then(memoDigest, () => undefined);
-      if (memoTasks === undefined || last.memoTasks === undefined || memoTasks === last.memoTasks) return;
+      if (memoTasks === undefined || read <= latestTaskRead || last.memoTasks === undefined) return;
+      latestTaskRead = read;
+      if (memoTasks === last.memoTasks) return;
       last = { ...last, memoTasks };
       change({ board: true, memoTasks: true });
     },

@@ -32,6 +32,7 @@ case "$*" in
         ;;
     'bot chats --bot=専門Bot --json')
         result='{"chats":[]}'
+        if [ -f "$0.other-chats-result" ]; then result=$(/bin/cat "$0.other-chats-result"); fi
         ;;
     'agent read orca_session_id:abcdef00-abcd-1234-abcd-123456789abc --limit 100 --json'|\
     'agent read orca_session_id:12345678-abcd-1234-abcd-123456789abc --limit 100 --json'|\
