@@ -1,8 +1,12 @@
 import type { ServerResponse } from 'node:http';
-import { createOrca } from './orca.ts';
+import { boardSessionLimit, createOrca } from './orca.ts';
 import type { MemoTask } from './tasks.ts';
 
-type Snapshot = { items?: string; summary?: number | null; bots?: string; board?: string; sessions?: string; memoTasks?: string };
+type BotDetails = { row: unknown[]; sessions: unknown[][] };
+type Snapshot = {
+  items?: string; summary?: number | null; bots?: string; board?: string; sessions?: string; memoTasks?: string;
+  botDetails?: Map<string, BotDetails>;
+};
 
 // A different CLI listing order alone is not a change.
 function digest(rows: unknown[][]) {
@@ -65,12 +69,19 @@ export function createEvents(orcaBin: string, summaryId: string | undefined, rea
     const previous = last;
     const freshTasks = memoTasks !== undefined && read > latestTaskRead;
     if (freshTasks) latestTaskRead = read;
+    // An unsuccessful chat read must not replace the last visible data for that bot.
+    const botDetails = rows?.botDetails ? new Map(rows.botDetails.flatMap(([id, details]) => {
+      const known = details ?? previous.botDetails?.get(id);
+      return known ? [[id, known] as const] : [];
+    })) : previous.botDetails;
+    const knownBots = botDetails && Array.from(botDetails.values());
     const next: Snapshot = {
+      botDetails,
       memoTasks: freshTasks ? memoTasks : previous.memoTasks,
       board: rows ? digest(rows.board) : previous.board,
-      sessions: rows?.sessions ? JSON.stringify(rows.sessions) : previous.sessions,
+      sessions: knownBots && JSON.stringify(knownBots.flatMap(bot => bot.sessions).slice(0, boardSessionLimit)),
       items: rows ? digest(rows.items) : previous.items,
-      bots: rows?.bots ? digest(rows.bots) : previous.bots,
+      bots: knownBots && digest(knownBots.map(bot => bot.row)),
       summary: summary === undefined ? previous.summary : summary
     };
     const changes = {

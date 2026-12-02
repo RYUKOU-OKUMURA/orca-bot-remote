@@ -219,6 +219,11 @@ test('events detect session and title changes while the bot remains working', as
   await until(() => changes().length >= 3);
   writeFileSync(bin + '.fail-chats', '');
   setSessions(['second'], 'Read');
+  const failed = polls();
+  await until(() => polls() >= failed + 3);
+  assert.equal(changes().length, 3);
+  rmSync(bin + '.fail-chats');
+  clearReadCache();
   await until(() => changes().length >= 4);
   assert.deepEqual(changes().map(frame => {
     const { bots, board } = JSON.parse(frame.split('\ndata: ')[1]);
@@ -263,6 +268,42 @@ test('events use the board title and order for running chats without another lis
   const board = await fetch(new URL('/api/board', url), { headers }).then(response => response.json());
   assert.deepEqual(board.sessions.map((session: { chatId: string; title: string }) =>
     [session.chatId, session.title]), [['a', 'after'], ['b', 'fixed']]);
+});
+
+test('one failed bot does not erase board titles or hide another bot rename', async t => {
+  const { connect, bin, calls } = await fixture(t);
+  writeFileSync(bin + '.ps-result', JSON.stringify({ worktrees: [
+    { bot: 'メインBot', botHome: true, agents: [{ state: 'working', orcaSessionId: 'new', taskTitle: 'ps A' }] },
+    { bot: '専門Bot', botHome: true, agents: [{ state: 'working', orcaSessionId: 'other', taskTitle: 'ps B' }] },
+  ] }));
+  function rename(title: string) {
+    writeFileSync(bin + '.other-chats-result', JSON.stringify({ chats: [{ id: 'other', title }] }));
+    clearReadCache();
+  }
+  const polls = () => calls().split('automations runs').length - 1;
+  rename('before');
+  const { frames } = await connect();
+  const changes = () => frames.filter(frame => frame.startsWith('event: change'));
+  await until(() => polls() >= 3);
+
+  writeFileSync(bin + '.fail-chats', '');
+  clearReadCache();
+  const failure = polls();
+  await until(() => polls() >= failure + 3);
+  assert.equal(changes().length, 0, 'failure alone must not replace board titles');
+
+  rename('after');
+  await until(() => changes().length === 1);
+  assert.match(changes()[0], /"bots":false,"board":true/);
+  const renamed = polls();
+  await until(() => polls() >= renamed + 3);
+  assert.equal(changes().length, 1);
+
+  rmSync(bin + '.fail-chats');
+  clearReadCache();
+  const recovered = polls();
+  await until(() => polls() >= recovered + 3);
+  assert.equal(changes().length, 1, 'recovery with the same data must not notify again');
 });
 
 test('first and second worker renames affect the bot and board separately', async t => {
