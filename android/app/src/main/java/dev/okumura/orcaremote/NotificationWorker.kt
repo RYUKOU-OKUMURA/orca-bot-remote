@@ -74,7 +74,10 @@ internal object NotificationSync {
         if (target == SyncTarget.BOARD) return@coroutineScope
         createNotificationChannels(context)
         val api = OrcaApi(connection)
-        val itemsRequest = async { readOrNull { api.items().items } }
+        val itemsRequest = async {
+            val publish = QuickMemoWidgetProvider.startCountRead(context, connection)
+            readOrNull { api.items().items.also { items -> publish(items.count { it.status == "needs_you" }) } }
+        }
         val summaryRequest = async { readOrNull { api.summary() } }
         val botsRequest = async { readOrNull { api.bots().bots } }
         val items = itemsRequest.await()
@@ -113,7 +116,6 @@ internal object NotificationSync {
         notificationSettingsMutex.withLock {
             ensureActive()
             if (!connection.matches(prefs.enabledConnection()) || connectionId != prefs.getString(NotificationConnectionId, "")) return@withLock
-            if (items != null) QuickMemoWidgetProvider.updateCount(context, items.count { it.status == "needs_you" })
             val itemChannel = delivery(ItemsChannel)
             val summaryChannel = delivery(SummaryChannel)
             val decision = decideNotifications(previous, items, summary?.summary?.runAt, summaryUpdated = summary != null,

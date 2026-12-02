@@ -1,7 +1,6 @@
 package dev.okumura.orcaremote
 
 import java.io.BufferedReader
-import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.onSubscription
@@ -74,12 +73,11 @@ internal enum class ScreenUpdates {
 private val allChanges = ChangeEvent(items = true, summary = true, bots = true, at = 0, board = true, memoTasks = true)
 
 internal object ForegroundUpdates {
-    private val changes = MutableSharedFlow<Pair<Connection, ChangeEvent>>(
-        extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST,
-    )
+    private val changes = MutableSharedFlow<Pair<Connection, ChangeEvent>>()
 
-    fun publish(connection: Connection, change: ChangeEvent) {
-        changes.tryEmit(connection to change)
+    suspend fun publish(connection: Connection, change: ChangeEvent) {
+        // Deliver before screen-specific conflation, so unrelated flags cannot replace this update.
+        changes.emit(connection to change)
     }
 
     fun forScreen(connection: Connection, updates: ScreenUpdates) = changes

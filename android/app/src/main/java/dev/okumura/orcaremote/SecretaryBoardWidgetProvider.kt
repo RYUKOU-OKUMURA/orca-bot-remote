@@ -99,7 +99,8 @@ class SecretaryBoardWidgetProvider : AppWidgetProvider() {
             val connection = context.connectionPreferences().savedConnection()
             if (connection != null) {
                 try {
-                    val snapshot = OrcaApi(connection).board()
+                    val publish = QuickMemoWidgetProvider.startCountRead(context, connection)
+                    val snapshot = readBoardForWidgets({ OrcaApi(connection).board() }, publish)
                     context.replaceBoardCache(connection, snapshot?.let { apiJson.encodeToString(it) })
                 } catch (failure: ApiFailure) {
                     if (failure.error == ApiError.UNAUTHORIZED) context.replaceBoardCache(connection, null)
@@ -251,3 +252,8 @@ class SecretaryBoardWorker(context: Context, parameters: WorkerParameters) : Cor
         return Result.success()
     }
 }
+
+internal suspend fun readBoardForWidgets(
+    fetch: suspend () -> BoardSnapshot?,
+    publishPendingCount: (Int) -> Unit,
+): BoardSnapshot? = fetch()?.also { publishPendingCount(it.pendingCount) }

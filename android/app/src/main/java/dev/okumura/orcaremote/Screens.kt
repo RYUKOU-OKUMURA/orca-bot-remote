@@ -142,14 +142,22 @@ internal fun <T> liveScreenModel(
     val model: ScreenModel<T> = viewModel(key = key) { ScreenModel(fetch) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(model, lifecycle, api, updates) {
-        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            ForegroundUpdates.forScreen(api.connection, updates).conflate().collect {
-                model.load(afterCurrent = true)
-            }
-        }
+        lifecycle.collectLiveUpdates(api.connection, updates) { model.load(afterCurrent = true) }
     }
     return model
 }
+
+internal suspend fun Lifecycle.collectLiveUpdates(connection: Connection, updates: ScreenUpdates, refresh: suspend () -> Unit) {
+    repeatOnLifecycle(Lifecycle.State.STARTED) {
+        ForegroundUpdates.forScreen(connection, updates).conflate().collect { refresh() }
+    }
+}
+
+internal fun canAnswerItem(status: String?, error: ApiError?) =
+    status == "needs_you" && when (error) {
+        null, ApiError.CONNECTION, ApiError.TIMEOUT, ApiError.ORCA, ApiError.RESPONSE -> true
+        else -> false
+    }
 
 @Composable
 internal fun <T> DataContent(
@@ -234,9 +242,10 @@ internal fun HomeScreen(
 ) {
     val context = LocalContext.current.applicationContext
     val bots = liveScreenModel(api, ScreenUpdates.BOTS, "bots") {
+        val publish = QuickMemoWidgetProvider.startCountRead(context, api.connection)
         api.bots().bots.also { list ->
             meta.observeBots(list)
-            QuickMemoWidgetProvider.updateCount(context, list.sumOf { it.needsYou })
+            publish(list.sumOf { it.needsYou })
         }
     }
     val summary = liveScreenModel(api, ScreenUpdates.SUMMARY, "summary") { api.summary() }
@@ -799,7 +808,8 @@ internal fun ItemsScreen(
 ) {
     val context = LocalContext.current.applicationContext
     val model = liveScreenModel(api, ScreenUpdates.ITEMS) {
-        api.items().also { QuickMemoWidgetProvider.updateCount(context, it.items.count { item -> item.status == "needs_you" }) }
+        val publish = QuickMemoWidgetProvider.startCountRead(context, api.connection)
+        api.items().also { publish(it.items.count { item -> item.status == "needs_you" }) }
     }
     val snackbar = remember { SnackbarHostState() }
     LaunchedEffect(refreshItems) {
@@ -868,7 +878,7 @@ internal fun ItemScreen(
         if (result != null && isCurrent) answered()
     }
     var choice by rememberSaveable { mutableStateOf<String?>(null) }
-    val canAnswer = model.data?.status == "needs_you" && model.error == null
+    val canAnswer = canAnswerItem(model.data?.status, model.error)
     val focus = LocalFocusManager.current
     if (canAnswer) choice?.let { label ->
         if (sender.deliveryUncertain) {

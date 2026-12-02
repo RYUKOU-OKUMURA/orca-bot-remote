@@ -82,6 +82,24 @@ class EventStreamTest {
         assertEquals(listOf(0L, 2L), seen.map { it.second.at })
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test fun boardOnlyBurstDoesNotEraseAnUnreadTaskSignal() = runTest {
+        val connection = checkNotNull(Connection.parse("http://100.100.1.1", "burst"))
+        val seen = mutableListOf<Long>()
+        val collecting = launch {
+            ForegroundUpdates.forScreen(connection, ScreenUpdates.TASKS).take(2).collect { seen.add(it.second.at) }
+        }
+        runCurrent()
+        val task = ChangeEvent(items = false, summary = false, bots = false, at = 7, board = true, memoTasks = true)
+        launch {
+            ForegroundUpdates.publish(connection, task)
+            ForegroundUpdates.publish(connection, task.copy(at = 8, memoTasks = false))
+        }
+        runCurrent()
+        collecting.cancel()
+        assertEquals(listOf(0L, 7L), seen)
+    }
+
     @Test fun reconnectBackoffIsCapped() {
         assertEquals(listOf(3000L, 6000L, 12000L, 30000L, 60000L, 60000L), (0..5).map(::reconnectDelay))
     }
