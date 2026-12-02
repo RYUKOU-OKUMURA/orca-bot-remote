@@ -8,9 +8,37 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.widget.RemoteViews
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 
 class QuickMemoWidgetProvider : AppWidgetProvider() {
     override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) {
+        render(context, manager, ids)
+        val prefs = context.connectionPreferences()
+        val connection = prefs.savedConnection() ?: return
+        val pending = goAsync()
+        CoroutineScope(Dispatchers.IO).launch {
+            try {
+                withTimeoutOrNull(7_000) {
+                    val items = OrcaApi(connection).items().items
+                    notificationSettingsMutex.withLock {
+                        if (connection.matches(prefs.savedConnection())) {
+                            updateCount(context, items.count { it.status == "needs_you" })
+                        }
+                    }
+                }
+            } catch (_: ApiFailure) {
+                // Leave the last count visible if the Mac is unreachable.
+            } finally {
+                pending.finish()
+            }
+        }
+    }
+
+    private fun render(context: Context, manager: AppWidgetManager, ids: IntArray) {
         val views = RemoteViews(context.packageName, R.layout.widget_quick_memo)
         fun link(id: Int, uri: String) {
             val intent = Intent(Intent.ACTION_VIEW, Uri.parse(uri), context, MainActivity::class.java)
@@ -32,7 +60,7 @@ class QuickMemoWidgetProvider : AppWidgetProvider() {
             prefs.edit().putInt("widgetPending", count).apply()
             val manager = AppWidgetManager.getInstance(context)
             val ids = manager.getAppWidgetIds(ComponentName(context, QuickMemoWidgetProvider::class.java))
-            if (ids.isNotEmpty()) QuickMemoWidgetProvider().onUpdate(context, manager, ids)
+            if (ids.isNotEmpty()) QuickMemoWidgetProvider().render(context, manager, ids)
         }
     }
 }

@@ -330,7 +330,7 @@ private fun DueQuickMenu(task: MemoTask, today: LocalDate, enabled: Boolean, cha
 internal fun TasksScreen(api: OrcaApi, back: () -> Unit, settings: () -> Unit, ask: (bot: String, text: String) -> Unit) {
     val context = LocalContext.current.applicationContext
     val prefs = context.connectionPreferences()
-    val model = screenModel("tasks", refreshOnEnter = true) { api.tasks().tasks }
+    val model = liveScreenModel(api, ScreenUpdates.TASKS, "tasks") { api.tasks().tasks }
     // Optional: without bots the list still works, only icons and assignment choices are missing.
     val bots = screenModel("task bots") { api.bots().bots }.data.orEmpty()
     val adder: SendModel<MemoTask> = viewModel(key = "task add") {

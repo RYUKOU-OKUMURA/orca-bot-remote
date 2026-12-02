@@ -296,7 +296,7 @@ internal fun matchesAppArchive(release: AppRelease, expectedPackage: String, arc
 internal class InvalidAppDownload : IOException()
 
 internal class OrcaApi(
-    private val connection: Connection,
+    internal val connection: Connection,
     private val postClient: OkHttpClient = writeClient,
 ) {
     suspend fun health() {

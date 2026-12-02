@@ -25,6 +25,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -182,6 +183,10 @@ private fun RemoteApp(
     val context = LocalContext.current.applicationContext
     val meta = remember(connection) { context.chatMetaStore(connection?.url?.toString().orEmpty()) }
     val api = remember(connection) { connection?.let { OrcaApi(it) } }
+    LifecycleResumeEffect(connection) {
+        if (connection != null) SecretaryBoardWidgetProvider.requestRefresh(context)
+        onPauseOrDispose {}
+    }
     val openSettings = { nav.navigate(SettingsRoute) { launchSingleTop = true } }
     val back: () -> Unit = { nav.navigateUp() }
     val openConversation = { bot: String, chatId: String, title: String ->
@@ -291,6 +296,7 @@ private fun RemoteApp(
             val (bot, number) = entry.toRoute<ItemRoute>()
             val itemsEntry = remember(entry) { runCatching { nav.getBackStackEntry<ItemsRoute>() }.getOrNull() }
             val refreshAfterAnswer: () -> Unit = {
+                SecretaryBoardWidgetProvider.requestRefresh(context)
                 nav.getBackStackEntry<HomeRoute>().savedStateHandle[RefreshCounts] = true
                 itemsEntry?.savedStateHandle?.set(RefreshItems, true)
             }
