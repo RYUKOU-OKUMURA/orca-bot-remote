@@ -28,6 +28,8 @@ export function createEvents(orcaBin: string, summaryId: string | undefined, rea
   let check: AbortController | undefined;
   let timer: NodeJS.Timeout | undefined;
   let ping: NodeJS.Timeout | undefined;
+  let taskRead = 0;
+  let latestTaskRead = 0;
 
   function stop() {
     clearTimeout(timer);
@@ -37,6 +39,7 @@ export function createEvents(orcaBin: string, summaryId: string | undefined, rea
     ping = undefined;
     check = undefined;
     last = {};
+    latestTaskRead = ++taskRead;
   }
 
   function broadcast(frame: string) {
@@ -50,6 +53,7 @@ export function createEvents(orcaBin: string, summaryId: string | undefined, rea
   async function poll() {
     const controller = new AbortController();
     check = controller;
+    const read = ++taskRead;
     const orca = createOrca(orcaBin, summaryId, controller.signal, performance.now() + readTimeoutMs);
     const [rows, summary, memoTasks] = await Promise.all([
       orca.notificationRows().catch(() => undefined),
@@ -59,10 +63,12 @@ export function createEvents(orcaBin: string, summaryId: string | undefined, rea
     if (controller.signal.aborted) return;
     controller.abort(); // Cancel sibling CLI reads left running after a failed page.
     const previous = last;
+    const freshTasks = memoTasks !== undefined && read > latestTaskRead;
+    if (freshTasks) latestTaskRead = read;
     const next: Snapshot = {
-      memoTasks: memoTasks ?? previous.memoTasks,
+      memoTasks: freshTasks ? memoTasks : previous.memoTasks,
       board: rows ? digest(rows.board) : previous.board,
-      sessions: rows?.sessions ? digest(rows.sessions) : previous.sessions,
+      sessions: rows?.sessions ? JSON.stringify(rows.sessions) : previous.sessions,
       items: rows ? digest(rows.items) : previous.items,
       bots: rows?.bots ? digest(rows.bots) : previous.bots,
       summary: summary === undefined ? previous.summary : summary
@@ -109,8 +115,11 @@ export function createEvents(orcaBin: string, summaryId: string | undefined, rea
     // Called after a task write so connected apps refresh without waiting for the next poll.
     async tasksChanged() {
       if (!clients.size || last.memoTasks === undefined) return;
+      const read = ++taskRead;
       const memoTasks = await listTasks().then(memoDigest, () => undefined);
-      if (memoTasks === undefined || last.memoTasks === undefined || memoTasks === last.memoTasks) return;
+      if (memoTasks === undefined || read <= latestTaskRead || last.memoTasks === undefined) return;
+      latestTaskRead = read;
+      if (memoTasks === last.memoTasks) return;
       last = { ...last, memoTasks };
       change({ board: true, memoTasks: true });
     },

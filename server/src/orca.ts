@@ -288,17 +288,13 @@ export function createOrca(orcaBin: string, summaryId: string | undefined, signa
     return chats.filter(chat => !chat.closed).sort(newestFirst);
   }
 
-  async function latestChat(bot: Bot, required = false) {
+  async function latestChat(bot: Bot) {
     const chats = await listChats(bot).catch(error => {
       signal.throwIfAborted();
-      if (required || !(error instanceof OrcaError)) throw error;
+      if (!(error instanceof OrcaError)) throw error;
       return null;
     });
-    if (!validChats(chats)) {
-      if (required) throw new OrcaError();
-      return null;
-    }
-    return openChats(chats)[0];
+    return validChats(chats) ? openChats(chats)[0] : null;
   }
 
   async function findChat(bot: Bot, chatId: string, cached: boolean) {
@@ -332,26 +328,36 @@ export function createOrca(orcaBin: string, summaryId: string | undefined, signa
     return items;
   }
 
-  async function boardSessions(bots: Bot[], activity: Map<string, ActiveWork>, avatars: Map<string, string>) {
-    const sessions = bots.flatMap(bot => {
+  function sessionsFor(bots: Bot[], activity: Map<string, ActiveWork>) {
+    return bots.flatMap(bot => {
       const work = activity.get(bot.name);
       if (!work) return [];
-      const owner = { bot: bot.name, avatar: avatars.get(bot.id) ?? null };
+      const owner = { bot: bot.name };
       return [
         ...work.workers.map(worker => ({ ...owner, kind: 'worker', ...worker, chatId: null })),
-        ...Array.from(work.chats, ([chatId, chat]) => ({ ...owner, kind: 'chat', ...chat, chatId }))
+        ...Array.from(work.chats).sort(([a], [b]) => a.localeCompare(b)).map(([chatId, chat]) =>
+          ({ ...owner, kind: 'chat', ...chat, chatId }))
       ];
     }).slice(0, 20);
+  }
+
+  function sessionTitle(session: ReturnType<typeof sessionsFor>[number], chats: Chat[] | null) {
+    return label(chats?.find(chat => chat.id === session.chatId)?.title) || session.title;
+  }
+
+  async function boardSessions(bots: Bot[], activity: Map<string, ActiveWork>, avatars: Map<string, string>) {
+    const sessions = sessionsFor(bots, activity);
     await Promise.all(bots.map(async bot => {
       const active = sessions.filter(session => session.bot === bot.name && session.chatId !== null);
       if (!active.length) return;
       const chats = await listChats(bot).catch(() => null);
       if (!validChats(chats)) return;
       for (const session of active) {
-        session.title = label(chats.find(chat => chat.id === session.chatId)?.title) || session.title;
+        session.title = sessionTitle(session, chats);
       }
     }));
-    return sessions;
+    const avatarByBot = new Map(bots.map(bot => [bot.name, avatars.get(bot.id) ?? null]));
+    return sessions.map(session => ({ ...session, avatar: avatarByBot.get(session.bot) ?? null }));
   }
 
   async function findItemUid(bot: Bot, number: number) {
@@ -390,9 +396,13 @@ export function createOrca(orcaBin: string, summaryId: string | undefined, signa
         return results;
       }
       const activityRequest = activeWorkByBot(true).catch(() => null);
-      const chatsRequest = activityRequest
-        .then(activity => activity && readEachBot(bot => latestChat(bot, true)))
-        .catch(() => null);
+      const chatsByBot = new Map<string, Chat[]>();
+      const chatsRequest = activityRequest.then(activity => activity && readEachBot(async bot => {
+        const chats = await listChats(bot);
+        if (!validChats(chats)) throw new OrcaError();
+        chatsByBot.set(bot.name, chats);
+        return openChats(chats)[0];
+      })).catch(() => null);
       const [lists, activity, chats] = await Promise.all([readEachBot(openItems), activityRequest, chatsRequest]);
       const waiting = lists.map(items => items.filter(item => item.status === 'needs_you'));
       return {
@@ -400,13 +410,8 @@ export function createOrca(orcaBin: string, summaryId: string | undefined, signa
           [bots[i].name, item.number, item.status, item.lastActivityAt ?? null, item.title, item.chat?.id ?? null])),
         items: waiting.flatMap((items, i) => items.map(item =>
           [bots[i].name, item.number, item.status, item.lastActivityAt ?? null])),
-        sessions: activity && bots.flatMap(bot => {
-          const work = activity.get(bot.name);
-          return [
-            ...Array.from(work?.chats.entries() ?? [], ([id, { title }]) => [bot.id, id, title]),
-            ...(work?.workers ?? []).map(({ title }) => [bot.id, null, title])
-          ];
-        }),
+        sessions: activity && sessionsFor(bots, activity).map(session =>
+          [session.bot, session.chatId, sessionTitle(session, chatsByBot.get(session.bot) ?? null)]),
         bots: activity && chats && bots.map((bot, i) => {
           const chat = chats[i];
           const work = activity.get(bot.name);
