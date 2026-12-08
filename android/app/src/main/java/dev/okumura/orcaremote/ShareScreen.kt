@@ -46,11 +46,12 @@ internal fun ShareScreen(api: OrcaApi, meta: ChatMetaStore, back: () -> Unit, se
             }
         } else {
             val chats = screenModel("share chats/$bot") { api.chats(bot).chats }
+            var showHistory by rememberSaveable(bot) { mutableStateOf(false) }
             androidx.compose.foundation.layout.Column(modifier) {
                 ListRow("新しいチャットで送る", { select(bot, null) }, leading = { OrcaIcon(R.drawable.ic_new) })
                 DataContent(Modifier.weight(1f), chats, settings) { list ->
                     LazyColumn {
-                        items(list.filterNot { meta.archived(bot, it) }, key = { it.id }) { chat ->
+                        chatGroups(meta.split(bot, list), showHistory, { showHistory = !showHistory }) { chat ->
                             ListRow(chat.displayTitle, { select(bot, chat) }, leading = { OrcaIcon(R.drawable.ic_chat) })
                         }
                     }
