@@ -11,7 +11,7 @@
 | `GET /api/health` | `{"ok":true}`。Orca CLI を起動せず、サーバーへの接続と認証を確認します |
 | `GET /api/board` | `{"updatedAt":number,"bots":[…],"sessions":[…],"tasks":[…],"memoTasks":[…]?}`。秘書ボードの取得時刻、全 Bot、稼働中セッション、アクティブな項目、未完了のタスクリストをまとめて返します |
 | `GET /api/bots` | `{"bots":[{"id":string,"name":string,"specialty":string?,"paused":boolean,"needsYou":number,"avatar":string?,"lastActivityAt":number?,"lastSaid":string?,"working":boolean,"activeWork":string?}]}` |
-| `GET /api/bots/{botName}/chats` | `{"chats":[{"id":string,"title":string?,"home":boolean,"lastActivityAt":number?,"lastAsked":string?,"lastSaid":string?,"working":boolean}]}` |
+| `GET /api/bots/{botName}/chats` | `{"chats":[{"id":string,"title":string?,"home":boolean,"lastActivityAt":number?,"lastAsked":string?,"lastSaid":string?,"working":boolean,"open":boolean}]}` |
 | `GET /api/bots/{botName}/chats/{chatId}/messages?limit=N` | `{"state":string?,"entries":[{"kind":"message","role":string,"text":string,"images"?:[{"id":string,"name":string,"alt":string?}]} \| {"kind":"tool","name":string,"state":string?}],"activeWorkers":[{"title":string,"tool":string?}]}` |
 | `GET /api/items` | `{"items":[{"bot":string,"number":number,"title":string,"status":string,"chatId":string?,"lastActivityAt":number?}]}` |
 | `GET /api/items/{botName}/{number}` | `{"bot":string,"number":number,"title":string,"status":string,"chatId":string?,"question":{"text":string,"options":[string]}?}` |
@@ -21,7 +21,8 @@
 - Bot の `working` は、本体チャットか配下ワーカーが作業中なら `true` です。`activeWork` は先頭ワーカーのタイトル（最大80文字）、本体チャットだけが作業中なら「応答を作成中」、どちらもなければ `null` です。チャットの `working` はそのチャット自身の稼働を示します。
 - 履歴の `activeWorkers` は、その Bot 配下で作業中のワーカーを返します。タイトルとツール名は空白・改行・制御文字をまとめて半角スペースにし、前後の空白を除いた最大80文字の1行に整えます。表示タイトルの重複を除いて最大10件とし、ツール名が空なら `tool` は `null` です。
 - 作業状態は最大3秒間キャッシュします。`worktree ps` の取得は CLI の空き待ちを含めて4秒で打ち切り、取得失敗時は通常の応答に `working: false`、`activeWork: null`、`activeWorkers: []` をそれぞれ返します。
-- `botName` は Bot 一覧にある名前を URL エンコードしたパス区間です。チャット一覧には開いているチャットを `lastActivityAt` の降順で返します。時刻が `null` の行は末尾に並びます。
+- `botName` は Bot 一覧にある名前を URL エンコードしたパス区間です。チャット一覧には終了していない（`bot chats` で `closed` でない）チャットを `lastActivityAt` の降順で返します。時刻が `null` の行は末尾に並びます。
+- チャットの `open` は PC の Orca でタブとして開いているかを示します。`worktree ps` の Bot ホーム（`botHome: true`）の `agents[].orcaSessionId` に含まれるチャットが `true` です。Home チャットも同じ判定で、PC でタブを閉じていれば `false` です。作業状態と同じ取得結果を使い、`worktree ps` の取得に失敗した場合や Bot ホームの行が無い場合は全チャットを `true` にします。
 - `chatId` は UUID 形式です。履歴を取得できるのは指定した Bot のチャットだけで、閉じたチャットも含みます。別の Bot や Bot 外のセッション、および旧パス `/api/chats/{chatId}/messages` は 404 です。履歴は古い行から順に返します。メッセージの `role` は通常 `user` または `assistant` です。`limit` は 1〜100 に丸めます。省略時や整数として読めない場合は 100 です。
 - 判断待ち一覧には全 Bot の `needs_you` 項目を新しい順に返します。`number` は正の整数です。質問があれば現在の質問イベントの本文と選択肢ラベルを返します。選択肢はイベント内の出現順です。質問が無ければ `question` は `null` です。
 - まとめは `automations runs --limit 20` で取得した、設定された自動化の直近20回の実行のうち、最新の完了済み定期実行を選びます。`bot` は自動化定義の Bot 名です。Bot 一覧から名前を特定できない場合は定義にある Bot ID を返します。`runAt` は予定時刻（Orca の `scheduledFor`）です。未設定、該当する実行が無い場合、または該当回の本文がまだ無い場合は `{"summary":null}` を返します。

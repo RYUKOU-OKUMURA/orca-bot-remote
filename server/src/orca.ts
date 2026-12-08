@@ -93,7 +93,8 @@ type Worktree = {
   }[];
 };
 type WorkLabel = { title: string; tool: string | null };
-type ActiveWork = { chats: Map<string, WorkLabel>; workers: WorkLabel[] };
+// tabs: chats open as PC tabs, i.e. agents in the bot home. Missing when the bot home row is absent.
+type ActiveWork = { chats: Map<string, WorkLabel>; workers: WorkLabel[]; tabs?: Set<string> };
 type Message = { kind: 'message'; role: string; text: string; images?: ChatImage[] };
 type Entry = Message | { kind: 'tool'; name: string; state?: string | null };
 type Item = {
@@ -264,13 +265,15 @@ export function createOrca(orcaBin: string, summaryId: string | undefined, signa
     }
     for (const wt of worktrees) {
       if (typeof wt.bot !== 'string' || !wt.bot) continue;
+      let work = byBot.get(wt.bot);
+      if (!work) {
+        work = { chats: new Map(), workers: [] };
+        byBot.set(wt.bot, work);
+      }
+      if (wt.botHome === true) work.tabs ??= new Set();
       for (const agent of wt.agents) {
+        if (wt.botHome === true && typeof agent.orcaSessionId === 'string') work.tabs!.add(agent.orcaSessionId);
         if (!working(agent.state) && !working(agent.mainAgent?.state)) continue;
-        let work = byBot.get(wt.bot);
-        if (!work) {
-          work = { chats: new Map(), workers: [] };
-          byBot.set(wt.bot, work);
-        }
         const title = label(agent.taskTitle) || label(agent.conversationName);
         const tool = label(agent.toolName) || null;
         if (wt.botHome === true) {
@@ -463,10 +466,12 @@ export function createOrca(orcaBin: string, summaryId: string | undefined, signa
     },
     async chats(bot: Bot) {
       const [chats, activity] = await Promise.all([listChats(bot), activeWorkByBot()]);
-      const activeChats = activity.get(bot.name)?.chats;
+      const work = activity.get(bot.name);
       return openChats(chats).map(chat => ({
         id: chat.id, title: chat.title ?? null, home: chat.home, lastActivityAt: chat.lastActivityAt ?? null,
-        working: activeChats?.has(chat.id) ?? false,
+        working: work?.chats.has(chat.id) ?? false,
+        // Unknown tabs (worktree ps failed or no bot home row) keep every chat in the main list.
+        open: work?.tabs?.has(chat.id) ?? true,
         lastAsked: chat.lastAsked ?? null, lastSaid: chat.lastSaid ?? null
       }));
     },

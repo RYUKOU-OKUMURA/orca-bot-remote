@@ -292,9 +292,9 @@ test('安全な整数でない時刻は Bot 一覧のプレビューだけを空
 test('チャット一覧は閉じたチャットを除き新しい順で返す', async t => {
   const get = await openApi(t);
   assert.deepEqual(await get(`/api/bots/${bot}/chats`), { chats: [
-    { id: 'new', title: '会話', home: true, lastActivityAt: 300, lastAsked: '質問', lastSaid: '回答', working: false },
-    { id: 'old', title: null, home: false, lastActivityAt: 100, lastAsked: null, lastSaid: null, working: false },
-    { id: 'no-time', title: null, home: false, lastActivityAt: null, lastAsked: null, lastSaid: null, working: false }
+    { id: 'new', title: '会話', home: true, lastActivityAt: 300, lastAsked: '質問', lastSaid: '回答', working: false, open: true },
+    { id: 'old', title: null, home: false, lastActivityAt: 100, lastAsked: null, lastSaid: null, working: false, open: true },
+    { id: 'no-time', title: null, home: false, lastActivityAt: null, lastAsked: null, lastSaid: null, working: false, open: true }
   ] });
 });
 
@@ -537,8 +537,9 @@ test('本体チャットと配下ワーカーを Bot ごとに分類し、3つ�
   const get = await openApi(t, undefined, bin);
   const { bots } = await get('/api/bots');
   assert.deepEqual(bots.map(b => [b.working, b.activeWork]), [[true, title], [true, '応答を作成中']]);
-  assert.deepEqual((await get(chats)).chats.map(c => [c.id, c.working]), [
-    ['new', true], ['old', false], ['no-time', false]
+  // PC tabs are every agent in the bot home, whatever its state; agents in other worktrees are not tabs.
+  assert.deepEqual((await get(chats)).chats.map(c => [c.id, c.working, c.open]), [
+    ['new', true, true], ['old', false, true], ['no-time', false, false]
   ]);
   assert.deepEqual((await get(messages)).activeWorkers, [
     { title, tool }, { title: '会話', tool: null }, { title: '作業場所', tool: null },
@@ -552,6 +553,11 @@ test('本体チャットと配下ワーカーを Bot ごとに分類し、3つ�
   const workersOnly = await get('/api/bots');
   assert.equal(workersOnly.bots[0].working, true);
   assert.equal(workersOnly.bots[0].activeWork, title);
+  assert.deepEqual((await get(chats)).chats.map(c => c.open), [true, true, true]);
+
+  clearReadCache();
+  writeFileSync(`${bin}.ps-result`, JSON.stringify({ worktrees: [{ bot: main, botHome: true, agents: [] }] }));
+  assert.deepEqual((await get(chats)).chats.map(c => c.open), [false, false, false]);
 });
 
 test('worktree ps の失敗や不正な形式では、3つの API が 200 で稼働なしを返す', async t => {
@@ -569,7 +575,7 @@ test('worktree ps の失敗や不正な形式では、3つの API が 200 で稼
     assert.deepEqual(bots.map(b => [b.working, b.activeWork]), [[false, null], [false, null]]);
     assert.equal(bots[0].needsYou, 2);
     const list = await get(chats);
-    assert.deepEqual(list.chats.map(c => c.working), [false, false, false]);
+    assert.deepEqual(list.chats.map(c => [c.working, c.open]), [[false, true], [false, true], [false, true]]);
     const history = await get(messages);
     assert.deepEqual(history.activeWorkers, []);
     assert.equal(history.entries.length, 4);
