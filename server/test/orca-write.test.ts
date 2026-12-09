@@ -312,3 +312,21 @@ test('モデル選択肢はチャットの現在のセッションから読む',
   });
   assert.deepEqual(await createOrcaWrite(deviceFile(t)).options('root', AbortSignal.timeout(1000)), options);
 });
+
+test('PC のタブは1つの接続で Bot ホームごとに読み取り専用で取得し、数秒キャッシュする', async t => {
+  const host = fakeHost(t, ({ method, params }) => {
+    assert.equal(method, 'session.tabs.list');
+    const { worktree } = params as { worktree: string };
+    if (worktree === 'broken') return { error: { code: 'not_found' } };
+    return { result: { worktree, tabs: [
+      { type: 'agent-session', sessionId: 'b' }, { type: 'terminal', sessionId: 'term' },
+      { type: 'agent-session', sessionId: 'a' }, { type: 'agent-session' }, null
+    ] } };
+  });
+  const write = createOrcaWrite(deviceFile(t));
+  const tabs = await write.tabs(['home-1', 'broken', 'home-2', 'home-1'], AbortSignal.timeout(1000));
+  assert.deepEqual([...tabs], [['home-1', ['a', 'b']], ['home-2', ['a', 'b']]]);
+  assert.deepEqual([...await write.tabs(['home-2'], AbortSignal.timeout(1000))], [['home-2', ['a', 'b']]]);
+  assert.deepEqual(host.calls.map(call => call.params), [{ worktree: 'home-1' }, { worktree: 'broken' }, { worktree: 'home-2' }]);
+  assert.equal(host.connections(), 1);
+});

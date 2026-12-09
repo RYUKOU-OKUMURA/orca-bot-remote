@@ -86,14 +86,15 @@ type Chat = {
   lastAsked?: string; lastSaid?: string;
 };
 type Worktree = {
-  bot?: unknown; botHome?: unknown; displayName?: unknown;
+  bot?: unknown; botHome?: unknown; displayName?: unknown; worktreeId?: unknown;
   agents: {
     state?: unknown; mainAgent?: { state?: unknown }; orcaSessionId?: unknown;
     taskTitle?: unknown; conversationName?: unknown; toolName?: unknown;
   }[];
 };
 type WorkLabel = { title: string; tool: string | null };
-type ActiveWork = { chats: Map<string, WorkLabel>; workers: WorkLabel[] };
+// home: the bot home worktree, whose tab strip holds the bot's chats on the PC.
+type ActiveWork = { chats: Map<string, WorkLabel>; workers: WorkLabel[]; home?: string };
 type Message = { kind: 'message'; role: string; text: string; images?: ChatImage[] };
 type Entry = Message | { kind: 'tool'; name: string; state?: string | null };
 type Item = {
@@ -264,13 +265,14 @@ export function createOrca(orcaBin: string, summaryId: string | undefined, signa
     }
     for (const wt of worktrees) {
       if (typeof wt.bot !== 'string' || !wt.bot) continue;
+      let work = byBot.get(wt.bot);
+      if (!work) {
+        work = { chats: new Map(), workers: [] };
+        byBot.set(wt.bot, work);
+      }
+      if (wt.botHome === true && typeof wt.worktreeId === 'string' && wt.worktreeId) work.home = wt.worktreeId;
       for (const agent of wt.agents) {
         if (!working(agent.state) && !working(agent.mainAgent?.state)) continue;
-        let work = byBot.get(wt.bot);
-        if (!work) {
-          work = { chats: new Map(), workers: [] };
-          byBot.set(wt.bot, work);
-        }
         const title = label(agent.taskTitle) || label(agent.conversationName);
         const tool = label(agent.toolName) || null;
         if (wt.botHome === true) {
@@ -405,6 +407,11 @@ export function createOrca(orcaBin: string, summaryId: string | undefined, signa
           [bots[i].name, item.number, item.status, item.lastActivityAt ?? null, item.title, item.chat?.id ?? null])),
         items: waiting.flatMap((items, i) => items.map(item =>
           [bots[i].name, item.number, item.status, item.lastActivityAt ?? null])),
+        // Bot home worktrees from the same worktree ps read, so watching tabs adds no CLI call.
+        homes: activity && bots.flatMap(bot => {
+          const home = activity.get(bot.name)?.home;
+          return home ? [[bot.id, home] as const] : [];
+        }),
         botDetails: activity && chats && bots.map((bot, i) => {
           const listing = chats[i];
           if (!listing) return [bot.id, null] as const;
@@ -461,12 +468,17 @@ export function createOrca(orcaBin: string, summaryId: string | undefined, signa
         };
       });
     },
-    async chats(bot: Bot) {
+    /** [tabs] reads a bot home's PC tabs; undefined (unreadable) keeps every chat in the main list. */
+    async chats(bot: Bot, tabs: (worktree: string) => Promise<string[] | undefined>) {
       const [chats, activity] = await Promise.all([listChats(bot), activeWorkByBot()]);
-      const activeChats = activity.get(bot.name)?.chats;
+      const work = activity.get(bot.name);
+      const open = work?.home ? await tabs(work.home) : undefined;
+      signal.throwIfAborted();
       return openChats(chats).map(chat => ({
         id: chat.id, title: chat.title ?? null, home: chat.home, lastActivityAt: chat.lastActivityAt ?? null,
-        working: activeChats?.has(chat.id) ?? false,
+        working: work?.chats.has(chat.id) ?? false,
+        // Home is a pinned tab on the PC.
+        open: chat.home || (open?.includes(chat.id) ?? true),
         lastAsked: chat.lastAsked ?? null, lastSaid: chat.lastSaid ?? null
       }));
     },

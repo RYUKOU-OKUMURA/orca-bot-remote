@@ -66,6 +66,8 @@ data class Chat(
     val lastAsked: String? = null,
     val lastSaid: String? = null,
     val working: Boolean = false,
+    /** Open as a tab in the PC's Orca; older servers omit it, which keeps every chat in the main list. */
+    val open: Boolean = true,
 )
 
 @Serializable

@@ -87,6 +87,23 @@ class ChatMetaStoreTest {
         assertEquals(listOf("3", "1", "2", "5", "4"), meta.sorted("B", chats).map { it.id })
     }
 
+    @Test fun splitPutsPcTabsFirstAndTheRestInHistoryWhileArchiveStaysSeparate() {
+        val meta = ChatMetaStore(emptyMap()) { _, _ -> }
+        val chats = apiJson.decodeFromString<Chats>(
+            """{"chats":[{"id":"home","home":true,"lastActivityAt":1,"open":false},
+            {"id":"tab","home":false,"lastActivityAt":2,"open":true},{"id":"old","home":false,"lastActivityAt":3,"open":false},
+            {"id":"pin","home":false,"lastActivityAt":4,"open":false},{"id":"gone","home":false,"lastActivityAt":5,"open":false},
+            {"id":"legacy","home":false,"lastActivityAt":6}]}"""
+        ).chats
+        meta.togglePin("B", "pin")
+        meta.archive("B", chats.filter { it.id == "gone" })
+        val groups = meta.split("B", chats)
+        // A chat pinned on the phone stays in the main list even when it is not a PC tab.
+        assertEquals(listOf("pin", "legacy", "tab"), groups.open.map { it.id })
+        assertEquals(listOf("home", "old"), groups.history.map { it.id })
+        assertEquals(listOf("gone"), groups.archived.map { it.id })
+    }
+
     @Test fun baselineUpdatesPinsAndRestoration() {
         val saved = mutableMapOf<String, BotMeta>()
         val meta = ChatMetaStore(saved) { k, v -> saved[k] = v }
@@ -130,7 +147,7 @@ class ChatMetaStoreTest {
         assertTrue(meta.archived("B", c))
         assertFalse(meta.pinned("B", "c"))
         assertFalse(meta.unread("B", c))
-        assertEquals(listOf(a, b) to listOf(c), meta.split("B", listOf(a, b, c)))
+        assertEquals(ChatGroups(listOf(a, b), emptyList(), listOf(c)), meta.split("B", listOf(a, b, c)))
         meta.restore("B", "c")
         assertFalse(meta.archived("B", c))
         assertFalse(meta.pinned("B", "c"))

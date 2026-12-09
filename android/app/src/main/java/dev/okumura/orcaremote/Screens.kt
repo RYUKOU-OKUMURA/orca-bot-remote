@@ -251,8 +251,9 @@ internal fun HomeScreen(
     val summary = liveScreenModel(api, ScreenUpdates.SUMMARY, "summary") { api.summary() }
     val openTaskCount = liveScreenModel(api, ScreenUpdates.TASKS, "home tasks") { api.tasks().tasks.count { !it.done } }
     var expandedBot by rememberSaveable { mutableStateOf<String?>(null) }
+    var inlineHistory by rememberSaveable(expandedBot) { mutableStateOf(false) }
     val inlineChats = expandedBot?.let { bot ->
-        liveScreenModel(api, ScreenUpdates.BOTS, "inline chats: $bot") { api.chats(bot).also { meta.observeChats(bot, it.chats) } }
+        liveScreenModel(api, ScreenUpdates.CHATS, "inline chats: $bot") { api.chats(bot).also { meta.observeChats(bot, it.chats) } }
     }
     val refresh = {
         SecretaryBoardWidgetProvider.requestRefresh(context)
@@ -310,7 +311,7 @@ internal fun HomeScreen(
                     if (botList?.isEmpty() == true) item { Text("Bot が見つかりません", Modifier.padding(OrcaInset)) }
                     botList.orEmpty().forEach { bot ->
                         val expanded = expandedBot == bot.name
-                        val chats = if (expanded) meta.split(bot.name, inlineChats?.data?.chats.orEmpty()).first else emptyList()
+                        val chats = if (expanded) meta.split(bot.name, inlineChats?.data?.chats.orEmpty()) else null
                         item(key = "bot/${bot.id}") {
                             BotRow(
                                 bot, unread = meta.unread(bot),
@@ -331,7 +332,7 @@ internal fun HomeScreen(
                                     inlineChats.data == null -> LinearProgressIndicator(
                                         Modifier.fillMaxWidth().padding(horizontal = 48.dp, vertical = 8.dp),
                                     )
-                                    chats.isEmpty() -> Text(
+                                    chats != null && chats.open.isEmpty() && chats.history.isEmpty() -> Text(
                                         "チャットはまだありません",
                                         Modifier.padding(start = 56.dp, top = 8.dp, bottom = 8.dp),
                                         style = MaterialTheme.typography.bodyMedium,
@@ -339,8 +340,9 @@ internal fun HomeScreen(
                                 }
                             }
                         }
-                        if (expanded && inlineChats?.error == null) {
-                            items(chats, key = { "chat/${bot.id}/${it.id}" }) { chat ->
+                        if (chats != null && inlineChats?.error == null) {
+                            chatGroups(chats, inlineHistory, { inlineHistory = !inlineHistory }, "chat/${bot.id}/",
+                                Modifier.padding(start = 40.dp)) { chat ->
                                 ChatRow(chat, bot.name, meta, Modifier.padding(start = 40.dp), showPreview = false,
                                     archive = { archive(bot.name, listOf(chat), false) }) {
                                     openChat(bot.name, chat.id, chat.displayTitle)
@@ -405,7 +407,7 @@ internal fun ChatsScreen(
     openNewChat: () -> Unit,
     openChat: (Chat) -> Unit,
 ) {
-    val model = liveScreenModel(api, ScreenUpdates.BOTS) { api.chats(bot).also { meta.observeChats(bot, it.chats) } }
+    val model = liveScreenModel(api, ScreenUpdates.CHATS) { api.chats(bot).also { meta.observeChats(bot, it.chats) } }
     LaunchedEffect(refreshChats) {
         if (refreshChats) {
             model.load(afterCurrent = true)
@@ -415,6 +417,7 @@ internal fun ChatsScreen(
     val snackbar = remember { SnackbarHostState() }
     val archive = archiveWithUndo(meta, snackbar)
     var showArchived by rememberSaveable { mutableStateOf(false) }
+    var showHistory by rememberSaveable { mutableStateOf(false) }
     Page(bot, back, action = {
         CleanupMenu(bot, model.data?.chats, meta) { archive(bot, it, true) }
         RefreshAction(model)
@@ -427,21 +430,33 @@ internal fun ChatsScreen(
                 leading = { OrcaIcon(R.drawable.ic_new, tint = MaterialTheme.colorScheme.primary) },
             )
             DataContent(Modifier.weight(1f).fillMaxWidth(), model, settings) { result ->
-                val (active, archived) = meta.split(bot, result.chats)
+                val groups = meta.split(bot, result.chats)
                 EntryList(empty = result.chats.isEmpty(), emptyText = "チャットはまだありません") {
-                    items(active, key = { it.id }) { chat ->
+                    chatGroups(groups, showHistory, { showHistory = !showHistory }) { chat ->
                         ChatRow(chat, bot, meta, archive = { archive(bot, listOf(chat), false) }) { openChat(chat) }
                     }
-                    if (archived.isNotEmpty()) item(key = "header:archived") {
-                        FoldHeader("アーカイブ済み", archived.size, showArchived) { showArchived = !showArchived }
+                    if (groups.archived.isNotEmpty()) item(key = "header:archived") {
+                        FoldHeader("アーカイブ済み", groups.archived.size, showArchived) { showArchived = !showArchived }
                     }
-                    if (showArchived) items(archived, key = { it.id }) { chat ->
+                    if (showArchived) items(groups.archived, key = { it.id }) { chat ->
                         ChatRow(chat, bot, meta, restore = { meta.restore(bot, chat.id) }) { openChat(chat) }
                     }
                 }
             }
         }
     }
+}
+
+/** PC tabs first; the other chats wait folded under 履歴. Phone-archived chats are left to the caller. */
+internal fun LazyListScope.chatGroups(
+    groups: ChatGroups, showHistory: Boolean, toggleHistory: () -> Unit, keyPrefix: String = "",
+    headerModifier: Modifier = Modifier, row: @Composable (Chat) -> Unit,
+) {
+    items(groups.open, key = { keyPrefix + it.id }) { row(it) }
+    if (groups.history.isNotEmpty()) item(key = keyPrefix + "header:history") {
+        FoldHeader("履歴", groups.history.size, showHistory, headerModifier, toggleHistory)
+    }
+    if (showHistory) items(groups.history, key = { keyPrefix + it.id }) { row(it) }
 }
 
 /** Archives [chats] and offers to undo it from the snackbar. */

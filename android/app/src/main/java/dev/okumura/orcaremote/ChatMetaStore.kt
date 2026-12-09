@@ -19,6 +19,8 @@ internal data class BotMeta(
 /** What an archive changed, so the snackbar can put pins and read marks back. */
 internal data class ArchiveUndo(val bot: String, val ids: Set<String>, val pins: Set<String>, val read: Map<String, Long>)
 
+internal data class ChatGroups(val open: List<Chat>, val history: List<Chat>, val archived: List<Chat>)
+
 internal const val DayMillis = 24 * 60 * 60 * 1000L
 
 internal fun Chat.archivable() = !home && !working
@@ -130,9 +132,12 @@ internal class ChatMetaStore(
             (before == null || it.lastActivityAt?.let { at -> at <= before } == true)
     }
 
-    /** Active chats in display order, then archived chats newest first. */
-    fun split(bot: String, chats: List<Chat>) = chats.partition { !archived(bot, it) }
-        .let { (active, archived) -> sorted(bot, active) to archived.sortedByDescending { it.lastActivityAt } }
+    /** PC tabs and phone pins, the rest (履歴) in display order, then phone-archived chats newest first. */
+    fun split(bot: String, chats: List<Chat>): ChatGroups {
+        val (active, archived) = chats.partition { !archived(bot, it) }
+        val (open, history) = sorted(bot, active).partition { it.open || pinned(bot, it.id) }
+        return ChatGroups(open, history, archived.sortedByDescending { it.lastActivityAt })
+    }
 
     fun sorted(bot: String, chats: List<Chat>) = chats.sortedWith(
         compareByDescending<Chat> { pinned(bot, it.id) }

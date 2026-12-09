@@ -27,6 +27,8 @@ export type OrcaWrite = {
   command: (chatId: string, command: Command, signal: AbortSignal) => Promise<void>;
   upload: (chatId: string, upload: Upload, signal: AbortSignal) => Promise<Uploaded>;
   answer: (uid: string, text: string, signal: AbortSignal) => Promise<void>;
+  /** Read-only: the chat session IDs open as PC tabs in each worktree, sorted. Unreadable worktrees are left out. */
+  tabs: (worktrees: string[], signal: AbortSignal) => Promise<Map<string, string[]>>;
 };
 
 type HistoryMessage = { role: string; text: string; refs: ImageRef[] };
@@ -331,6 +333,7 @@ async function uploadFile(device: Device, call: Call, sessionId: string, upload:
 }
 
 export function createOrcaWrite(file = DEVICE_FILE): OrcaWrite {
+  const tabsCache = new Map<string, { ids: string[]; expires: number }>();
   function withChat<T>(chatId: string, signal: AbortSignal, run: (call: Call, sessionId: string, device: Device) => Promise<T>) {
     const device = readDevice(file);
     return withOrcaDevice(device, signal, async call => {
@@ -434,6 +437,30 @@ export function createOrcaWrite(file = DEVICE_FILE): OrcaWrite {
         }
         throw new OrcaWriteError('unknown_result');
       });
+    },
+    async tabs(worktrees, signal) {
+      const result = new Map<string, string[]>();
+      const missing: string[] = [];
+      for (const worktree of new Set(worktrees)) {
+        const cached = tabsCache.get(worktree);
+        if (cached && cached.expires > performance.now()) result.set(worktree, cached.ids);
+        else missing.push(worktree);
+      }
+      if (!missing.length) return result;
+      const budget = AbortSignal.any([signal, AbortSignal.timeout(3_000)]);
+      // One connection for every bot home; session.tabs.list only reads the tab strip.
+      await withOrcaDevice(readDevice(file), budget, async call => {
+        for (const worktree of missing) {
+          const listing = await call<{ tabs?: unknown }>('session.tabs.list', { worktree }).catch(() => null);
+          if (!Array.isArray(listing?.tabs)) continue;
+          const ids = listing.tabs.flatMap((tab: { type?: unknown; sessionId?: unknown } | null) =>
+            tab?.type === 'agent-session' && typeof tab.sessionId === 'string' ? [tab.sessionId] : []).sort();
+          if (tabsCache.size >= 256) tabsCache.delete(tabsCache.keys().next().value!);
+          tabsCache.set(worktree, { ids, expires: performance.now() + 3_000 });
+          result.set(worktree, ids);
+        }
+      });
+      return result;
     },
     async answer(uid, text, signal) {
       await withOrcaDevice(readDevice(file), signal, async call => {

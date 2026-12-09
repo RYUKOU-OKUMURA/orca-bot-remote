@@ -11,17 +11,18 @@
 | `GET /api/health` | `{"ok":true}`。Orca CLI を起動せず、サーバーへの接続と認証を確認します |
 | `GET /api/board` | `{"updatedAt":number,"bots":[…],"sessions":[…],"tasks":[…],"memoTasks":[…]?}`。秘書ボードの取得時刻、全 Bot、稼働中セッション、アクティブな項目、未完了のタスクリストをまとめて返します |
 | `GET /api/bots` | `{"bots":[{"id":string,"name":string,"specialty":string?,"paused":boolean,"needsYou":number,"avatar":string?,"lastActivityAt":number?,"lastSaid":string?,"working":boolean,"activeWork":string?}]}` |
-| `GET /api/bots/{botName}/chats` | `{"chats":[{"id":string,"title":string?,"home":boolean,"lastActivityAt":number?,"lastAsked":string?,"lastSaid":string?,"working":boolean}]}` |
+| `GET /api/bots/{botName}/chats` | `{"chats":[{"id":string,"title":string?,"home":boolean,"lastActivityAt":number?,"lastAsked":string?,"lastSaid":string?,"working":boolean,"open":boolean}]}` |
 | `GET /api/bots/{botName}/chats/{chatId}/messages?limit=N` | `{"state":string?,"entries":[{"kind":"message","role":string,"text":string,"images"?:[{"id":string,"name":string,"alt":string?}]} \| {"kind":"tool","name":string,"state":string?}],"activeWorkers":[{"title":string,"tool":string?}]}` |
 | `GET /api/items` | `{"items":[{"bot":string,"number":number,"title":string,"status":string,"chatId":string?,"lastActivityAt":number?}]}` |
 | `GET /api/items/{botName}/{number}` | `{"bot":string,"number":number,"title":string,"status":string,"chatId":string?,"question":{"text":string,"options":[string]}?}` |
 | `GET /api/summary` | `{"summary":{"bot":string,"runAt":number,"content":string,"chatId":string?}?}` |
 
-- Bot 一覧の `needsYou` は Bot ごとの判断待ち件数です。`avatar` は `~/.orca/bots/*/bot.json` で Bot ID が一致し、`mascot:A1` のように英大文字1文字と数字1桁で指定されたマスコットです。`lastActivityAt` と `lastSaid` は一番新しい開いているチャットの時刻と最後の返答です。該当する値が無い場合や、追加情報を取得できない場合は `null` です。
+- Bot 一覧の `needsYou` は Bot ごとの判断待ち件数です。`avatar` は `~/.orca/bots/*/bot.json` で Bot ID が一致し、`mascot:A1` のように英大文字1文字と数字1桁で指定されたマスコットです。`lastActivityAt` と `lastSaid` は一番新しい終了していないチャットの時刻と最後の返答です。該当する値が無い場合や、追加情報を取得できない場合は `null` です。
 - Bot の `working` は、本体チャットか配下ワーカーが作業中なら `true` です。`activeWork` は先頭ワーカーのタイトル（最大80文字）、本体チャットだけが作業中なら「応答を作成中」、どちらもなければ `null` です。チャットの `working` はそのチャット自身の稼働を示します。
 - 履歴の `activeWorkers` は、その Bot 配下で作業中のワーカーを返します。タイトルとツール名は空白・改行・制御文字をまとめて半角スペースにし、前後の空白を除いた最大80文字の1行に整えます。表示タイトルの重複を除いて最大10件とし、ツール名が空なら `tool` は `null` です。
 - 作業状態は最大3秒間キャッシュします。`worktree ps` の取得は CLI の空き待ちを含めて4秒で打ち切り、取得失敗時は通常の応答に `working: false`、`activeWork: null`、`activeWorkers: []` をそれぞれ返します。
-- `botName` は Bot 一覧にある名前を URL エンコードしたパス区間です。チャット一覧には開いているチャットを `lastActivityAt` の降順で返します。時刻が `null` の行は末尾に並びます。
+- `botName` は Bot 一覧にある名前を URL エンコードしたパス区間です。チャット一覧には終了していない（`bot chats` で `closed` でない）チャットを `lastActivityAt` の降順で返します。時刻が `null` の行は末尾に並びます。
+- チャットの `open` は PC の Orca でタブとして開いているかを示します。作業状態と同じ `worktree ps` の結果から Bot ホーム（`botHome: true`）の `worktreeId` を求め、書き込みと同じペアリング接続で `session.tabs.list` を読み取り専用で呼び、`tabs[].type` が `agent-session` の `sessionId` に含まれるチャットを `true` にします。タブは Bot ホームごとに3秒キャッシュします。裏で動いているだけのチャットはタブでなければ `false` です。Home チャットは PC で常にピン留めのタブなので常に `true` です。ペアリングが未設定・無効な場合、タブを読めない場合、`worktree ps` の取得に失敗した場合や Bot ホームの行が無い場合は全チャットを `true` にします。
 - `chatId` は UUID 形式です。履歴を取得できるのは指定した Bot のチャットだけで、閉じたチャットも含みます。別の Bot や Bot 外のセッション、および旧パス `/api/chats/{chatId}/messages` は 404 です。履歴は古い行から順に返します。メッセージの `role` は通常 `user` または `assistant` です。`limit` は 1〜100 に丸めます。省略時や整数として読めない場合は 100 です。
 - 判断待ち一覧には全 Bot の `needs_you` 項目を新しい順に返します。`number` は正の整数です。質問があれば現在の質問イベントの本文と選択肢ラベルを返します。選択肢はイベント内の出現順です。質問が無ければ `question` は `null` です。
 - まとめは `automations runs --limit 20` で取得した、設定された自動化の直近20回の実行のうち、最新の完了済み定期実行を選びます。`bot` は自動化定義の Bot 名です。Bot 一覧から名前を特定できない場合は定義にある Bot ID を返します。`runAt` は予定時刻（Orca の `scheduledFor`）です。未設定、該当する実行が無い場合、または該当回の本文がまだ無い場合は `{"summary":null}` を返します。
@@ -54,7 +55,7 @@
 | フレーム | 送信条件とデータ |
 | --- | --- |
 | `event: ready` | 接続直後に `data: {"at":1795299000000}` を送ります。再接続までの変更履歴は配信しないため、現在値は各読み取り API で取得します |
-| `event: change` | 約10秒ごとに判断待ち一覧（`items`）、最新まとめの予定時刻（`summary`）、Bot の返答・作業状態等（`bots`）、アクティブな項目（`board`）、タスクリスト（`memoTasks`。担当 Bot の変更を含む）の変化を調べ、例として `data: {"items":false,"summary":false,"bots":false,"board":true,"memoTasks":false,"at":1795299010000}` を送ります。秘書ボードは `board` または `bots` が `true` のときに再取得します。`memoTasks` が `true` のときは `board` も `true` にし、タスクリスト（`GET /api/tasks`）も再取得します。このサーバー経由のタスクの作成・更新・削除は、次の確認を待たずにすぐ通知します。Bot が `tasks.json` を直接書き換えた場合は次の確認で通知します |
+| `event: change` | 約10秒ごとに判断待ち一覧（`items`）、最新まとめの予定時刻（`summary`）、Bot の返答・作業状態等（`bots`）、アクティブな項目（`board`）、タスクリスト（`memoTasks`。担当 Bot の変更を含む）、PC のタブの開閉（`chats`。各 Bot ホームの `session.tabs.list` の ID 集合の比較）の変化を調べ、例として `data: {"items":false,"summary":false,"bots":false,"board":true,"memoTasks":false,"chats":false,"at":1795299010000}` を送ります。`chats` だけが `true` のときはチャット一覧だけが再取得し、通知とウィジェットは再取得しません。タブを読めなかった Bot は前回の集合を保ちます。秘書ボードは `board` または `bots` が `true` のときに再取得します。`memoTasks` が `true` のときは `board` も `true` にし、タスクリスト（`GET /api/tasks`）も再取得します。このサーバー経由のタスクの作成・更新・削除は、次の確認を待たずにすぐ通知します。Bot が `tasks.json` を直接書き換えた場合は次の確認で通知します |
 | `: ping` | 接続維持のため約25秒ごとに送るコメントです |
 
 稼働中のチャットの入れ替わりは `bots` に含まれます。秘書ボードのセッション一覧だけに出る件数や名前が変わった場合は `board` で通知します。

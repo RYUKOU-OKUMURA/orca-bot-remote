@@ -144,7 +144,7 @@ export function createApi({ orcaBin, digest, summaryId, write = createOrcaWrite(
 }, requestTimeoutMs = 55_000) {
   const appRelease = createAppRelease(appDir);
   const tasks = createTasks(tasksFile);
-  const events = createEvents(orcaBin, summaryId, requestTimeoutMs, tasks.list, pollIntervalMs, keepaliveIntervalMs);
+  const events = createEvents(orcaBin, summaryId, requestTimeoutMs, tasks.list, pollIntervalMs, keepaliveIntervalMs, write.tabs);
   type BotOptions = ReturnType<typeof modelOptions> & {
     agents: { id: string; label: string; isDefault: boolean }[]; agent: string | null; defaultAgent: string | null;
   };
@@ -448,7 +448,10 @@ export function createApi({ orcaBin, digest, summaryId, write = createOrcaWrite(
         pendingAnswers.set(uid, pending);
         return await (previous ? Promise.race([result, waiting.promise]) : result);
       }
-      if (chats) return send(200, { chats: await orca.chats(bot) });
+      if (chats) {
+        return send(200, { chats: await orca.chats(bot, worktree =>
+          write.tabs([worktree], signal).then(tabs => tabs.get(worktree), () => undefined)) });
+      }
 
       const result = messages
         ? await orca.messages(bot, chatId, messageLimit(query), write.history, chatImages)

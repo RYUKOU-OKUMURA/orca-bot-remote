@@ -136,9 +136,9 @@ internal fun ChatRow(
 
 /** Collapsible "▸ label (N件)" heading for a list's secondary section. */
 @Composable
-internal fun FoldHeader(label: String, count: Int, expanded: Boolean, toggle: () -> Unit) = Text(
+internal fun FoldHeader(label: String, count: Int, expanded: Boolean, modifier: Modifier = Modifier, toggle: () -> Unit) = Text(
     (if (expanded) "▾ " else "▸ ") + "$label (${count}件)",
-    Modifier.fillMaxWidth().clickable { toggle() }.padding(OrcaInset).semantics { heading() },
+    modifier.fillMaxWidth().clickable { toggle() }.padding(OrcaInset).semantics { heading() },
     style = MaterialTheme.typography.titleSmall,
     color = MaterialTheme.colorScheme.onSurfaceVariant,
 )
