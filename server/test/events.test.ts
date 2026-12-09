@@ -12,6 +12,7 @@ import { test, type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { tokenDigest } from '../src/config.ts';
 import { createApi } from '../src/http.ts';
+import { createOrcaWrite } from '../src/orca-write.ts';
 import { clearReadCache } from '../src/orca.ts';
 
 const headers = { Authorization: 'Bearer events-test' };
@@ -31,8 +32,14 @@ async function fixture(t: TestContext, requestTimeoutMs?: number, interval = pol
   copyFileSync(new URL('./fixtures/orca', import.meta.url), bin);
   writeFileSync(bin + '.calls', '');
   const tasksFile = join(dir, 'tasks.json');
+  const pcTabs = new Map<string, string[]>();
+  const tabReads: string[][] = [];
+  const write = { ...createOrcaWrite(join(dir, 'missing-device')), async tabs(worktrees: string[]) {
+    tabReads.push(worktrees);
+    return new Map(worktrees.flatMap(worktree => pcTabs.has(worktree) ? [[worktree, pcTabs.get(worktree)!] as const] : []));
+  } };
   const server = createApi({ orcaBin: bin, digest: tokenDigest('events-test'), summaryId: 'daily',
-    pollIntervalMs: interval, keepaliveIntervalMs: 20, tasksFile }, requestTimeoutMs);
+    pollIntervalMs: interval, keepaliveIntervalMs: 20, tasksFile, write }, requestTimeoutMs);
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(async () => {
@@ -60,7 +67,7 @@ async function fixture(t: TestContext, requestTimeoutMs?: number, interval = pol
     assert.match(frames[0], /^event: ready\ndata: \{"at":\d+\}$/);
     return { response, frames };
   }
-  return { bin, server, url, connect, tasksFile, calls: () => readFileSync(bin + '.calls', 'utf8') };
+  return { bin, server, url, connect, tasksFile, pcTabs, tabReads, calls: () => readFileSync(bin + '.calls', 'utf8') };
 }
 
 test('events authenticates before checking GET and runs no CLI without subscribers', async t => {
@@ -147,7 +154,7 @@ test('one poller broadcasts only changed fields and retains good values across C
       assert.match(frame, /^event: change\ndata: /);
       const { at, ...flags } = JSON.parse(frame.split('\ndata: ')[1]);
       assert.ok(Number.isSafeInteger(at));
-      assert.deepEqual(flags, { items, summary, bots, board, memoTasks });
+      assert.deepEqual(flags, { items, summary, bots, board, memoTasks, chats: false });
     }
   }
   assert.equal(changes(first.frames).length, 0);
@@ -367,7 +374,7 @@ test('a task write notifies connected clients before the next poll', async t => 
   await until(() => frames.some(frame => frame.startsWith('event: change')));
   const { at, ...flags } = JSON.parse(frames.find(frame => frame.startsWith('event: change'))!.split('\ndata: ')[1]);
   assert.ok(Number.isSafeInteger(at));
-  assert.deepEqual(flags, { items: false, summary: false, bots: false, board: true, memoTasks: true });
+  assert.deepEqual(flags, { items: false, summary: false, bots: false, board: true, memoTasks: true, chats: false });
 });
 
 test('eight clients share the poller and a disconnected slot can be reused', async t => {
@@ -425,4 +432,26 @@ test('server.close drains SSE to a half-open peer and logs only the route', { ti
   assert.ok(body.endsWith('0\r\n\r\n'));
   assert.equal(log.mock.callCount(), 1);
   assert.match(log.mock.calls[0].arguments[0], /^"\/api\/events" 200 \d+ms$/);
+});
+
+test('opening or closing a PC tab alone flags only chats, once, from the existing poll', async t => {
+  const { connect, bin, calls, pcTabs, tabReads } = await fixture(t);
+  writeFileSync(bin + '.ps-result', JSON.stringify({ worktrees: [{ bot: 'メインBot', botHome: true, worktreeId: 'home', agents: [] }] }));
+  pcTabs.set('home', ['a']);
+  const { frames } = await connect();
+  const polls = () => calls().split('automations runs').length - 1;
+  const changes = () => frames.filter(frame => frame.startsWith('event: change'));
+  await until(() => polls() >= 3);
+  assert.equal(changes().length, 0);
+  pcTabs.set('home', ['a', 'b']);
+  await until(() => changes().length >= 1);
+  const settled = polls();
+  await until(() => polls() >= settled + 3);
+  assert.equal(changes().length, 1);
+  const { at, ...flags } = JSON.parse(changes()[0].split('\ndata: ')[1]);
+  assert.ok(Number.isSafeInteger(at));
+  assert.deepEqual(flags, { items: false, summary: false, bots: false, board: false, memoTasks: false, chats: true });
+  // One batched tab read per poll, for the bot homes only, and no extra CLI command.
+  assert.ok(tabReads.length >= 4 && tabReads.every(read => read.length === 1 && read[0] === 'home'));
+  assert.ok(!calls().includes('agent list') && !calls().includes('session'));
 });

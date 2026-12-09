@@ -1,11 +1,14 @@
 import type { ServerResponse } from 'node:http';
 import { boardSessionLimit, createOrca } from './orca.ts';
+import type { OrcaWrite } from './orca-write.ts';
 import type { MemoTask } from './tasks.ts';
 
 type BotDetails = { row: unknown[]; sessions: unknown[][] };
 type Snapshot = {
   items?: string; summary?: number | null; bots?: string; board?: string; sessions?: string; memoTasks?: string;
   botDetails?: Map<string, BotDetails>;
+  /** Bot ID → its PC tab chat IDs, sorted and joined. */
+  tabs?: Map<string, string>;
 };
 
 // A different CLI listing order alone is not a change.
@@ -21,12 +24,17 @@ function writeFrame(client: ServerResponse, frame: string) {
   if (!client.write(frame)) client.destroy(); // Bound queued data for a stalled reader.
 }
 
+function tabDigest(tabs: Map<string, string>) {
+  return digest(Array.from(tabs));
+}
+
 function memoDigest(tasks: MemoTask[]) {
   return digest(tasks.map(task => [task.id, task.done, task.title, task.note, task.due, task.bot, task.updatedAt]));
 }
 
 export function createEvents(orcaBin: string, summaryId: string | undefined, readTimeoutMs: number,
-  listTasks: () => Promise<MemoTask[]>, pollIntervalMs = 10_000, keepaliveIntervalMs = 25_000) {
+  listTasks: () => Promise<MemoTask[]>, pollIntervalMs = 10_000, keepaliveIntervalMs = 25_000,
+  tabs: OrcaWrite['tabs'] = async () => new Map()) {
   const clients = new Set<ServerResponse>();
   let last: Snapshot = {};
   let check: AbortController | undefined;
@@ -51,7 +59,9 @@ export function createEvents(orcaBin: string, summaryId: string | undefined, rea
   }
 
   function change(changes: Record<string, boolean>) {
-    broadcast(event('change', { items: false, summary: false, bots: false, board: false, memoTasks: false, ...changes, at: Date.now() }));
+    broadcast(event('change', {
+      items: false, summary: false, bots: false, board: false, memoTasks: false, chats: false, ...changes, at: Date.now()
+    }));
   }
 
   async function poll() {
@@ -59,8 +69,13 @@ export function createEvents(orcaBin: string, summaryId: string | undefined, rea
     check = controller;
     const read = ++taskRead;
     const orca = createOrca(orcaBin, summaryId, controller.signal, performance.now() + readTimeoutMs);
-    const [rows, summary, memoTasks] = await Promise.all([
-      orca.notificationRows().catch(() => undefined),
+    const [[rows, botTabs], summary, memoTasks] = await Promise.all([
+      orca.notificationRows().then(async rows => [rows, rows.homes && await tabs(
+        rows.homes.map(([, home]) => home), controller.signal
+      ).then(byHome => new Map(rows.homes!.flatMap(([id, home]) => {
+        const ids = byHome.get(home);
+        return ids ? [[id, ids.join('\n')] as const] : [];
+      })), () => undefined)] as const).catch(() => [undefined, undefined] as const),
       orca.summary().then(value => value?.runAt ?? null).catch(() => undefined),
       listTasks().then(memoDigest, () => undefined)
     ]);
@@ -75,8 +90,11 @@ export function createEvents(orcaBin: string, summaryId: string | undefined, rea
       return known ? [[id, known] as const] : [];
     })) : previous.botDetails;
     const knownBots = botDetails && Array.from(botDetails.values());
+    // A bot whose tabs could not be read keeps its last tabs.
+    const tabSets = botTabs ? new Map([...previous.tabs ?? [], ...botTabs]) : previous.tabs;
     const next: Snapshot = {
       botDetails,
+      tabs: tabSets,
       memoTasks: freshTasks ? memoTasks : previous.memoTasks,
       board: rows ? digest(rows.board) : previous.board,
       sessions: knownBots && JSON.stringify(knownBots.flatMap(bot => bot.sessions).slice(0, boardSessionLimit)),
@@ -89,13 +107,15 @@ export function createEvents(orcaBin: string, summaryId: string | undefined, rea
       items: previous.items !== undefined && previous.items !== next.items,
       summary: previous.summary !== undefined && previous.summary !== next.summary,
       bots: previous.bots !== undefined && previous.bots !== next.bots,
-      memoTasks: previous.memoTasks !== undefined && previous.memoTasks !== next.memoTasks
+      memoTasks: previous.memoTasks !== undefined && previous.memoTasks !== next.memoTasks,
+      // Only chat lists follow PC tab changes; notifications and widgets ignore this flag.
+      chats: previous.tabs !== undefined && tabSets !== undefined && tabDigest(previous.tabs) !== tabDigest(tabSets)
     };
     // The board response carries memoTasks, so clients that only watch board still refresh it.
     if (changes.memoTasks) changes.board = true;
     // Bot changes already refresh the board. Session titles can change independently.
     if (!changes.bots && previous.sessions !== undefined && previous.sessions !== next.sessions) changes.board = true;
-    if (changes.items || changes.summary || changes.bots || changes.board) change(changes);
+    if (changes.items || changes.summary || changes.bots || changes.board || changes.chats) change(changes);
     last = next;
     timer = setTimeout(poll, pollIntervalMs);
   }
