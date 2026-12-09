@@ -98,8 +98,9 @@ class ChatMetaStoreTest {
         meta.togglePin("B", "pin")
         meta.archive("B", chats.filter { it.id == "gone" })
         val groups = meta.split("B", chats)
-        assertEquals(listOf("legacy", "tab"), groups.open.map { it.id })
-        assertEquals(listOf("pin", "home", "old"), groups.history.map { it.id })
+        // A chat pinned on the phone stays in the main list even when it is not a PC tab.
+        assertEquals(listOf("pin", "legacy", "tab"), groups.open.map { it.id })
+        assertEquals(listOf("home", "old"), groups.history.map { it.id })
         assertEquals(listOf("gone"), groups.archived.map { it.id })
     }
 

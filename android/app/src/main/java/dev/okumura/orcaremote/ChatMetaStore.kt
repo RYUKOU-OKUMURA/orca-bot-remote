@@ -132,10 +132,10 @@ internal class ChatMetaStore(
             (before == null || it.lastActivityAt?.let { at -> at <= before } == true)
     }
 
-    /** PC tabs and the rest (履歴) in display order, then phone-archived chats newest first. */
+    /** PC tabs and phone pins, the rest (履歴) in display order, then phone-archived chats newest first. */
     fun split(bot: String, chats: List<Chat>): ChatGroups {
         val (active, archived) = chats.partition { !archived(bot, it) }
-        val (open, history) = sorted(bot, active).partition { it.open }
+        val (open, history) = sorted(bot, active).partition { it.open || pinned(bot, it.id) }
         return ChatGroups(open, history, archived.sortedByDescending { it.lastActivityAt })
     }
 
