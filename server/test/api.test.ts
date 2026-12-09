@@ -47,7 +47,8 @@ function recordOrcaCalls(t: TestContext) {
 }
 
 async function listenApi(t: TestContext, summaryId?: string, bin = orcaBin, requestTimeoutMs?: number,
-  write?: OrcaWrite, chatImages?: ReturnType<typeof createChatImages>) {
+  // Never reach the developer's real Orca pairing from tests.
+  write: OrcaWrite = createOrcaWrite(join(tokenDir, 'missing-device')), chatImages?: ReturnType<typeof createChatImages>) {
   const config = readConfig({
     HOST: '100.113.115.59', TOKEN_FILE: join(tokenDir, 'token'),
     ORCA_BIN: bin, SUMMARY_AUTOMATION_ID: summaryId
@@ -537,9 +538,8 @@ test('本体チャットと配下ワーカーを Bot ごとに分類し、3つ�
   const get = await openApi(t, undefined, bin);
   const { bots } = await get('/api/bots');
   assert.deepEqual(bots.map(b => [b.working, b.activeWork]), [[true, title], [true, '応答を作成中']]);
-  // PC tabs are every agent in the bot home, whatever its state; agents in other worktrees are not tabs.
-  assert.deepEqual((await get(chats)).chats.map(c => [c.id, c.working, c.open]), [
-    ['new', true, true], ['old', false, true], ['no-time', false, false]
+  assert.deepEqual((await get(chats)).chats.map(c => [c.id, c.working]), [
+    ['new', true], ['old', false], ['no-time', false]
   ]);
   assert.deepEqual((await get(messages)).activeWorkers, [
     { title, tool }, { title: '会話', tool: null }, { title: '作業場所', tool: null },
@@ -553,11 +553,32 @@ test('本体チャットと配下ワーカーを Bot ごとに分類し、3つ�
   const workersOnly = await get('/api/bots');
   assert.equal(workersOnly.bots[0].working, true);
   assert.equal(workersOnly.bots[0].activeWork, title);
-  assert.deepEqual((await get(chats)).chats.map(c => c.open), [true, true, true]);
 
-  clearReadCache();
-  writeFileSync(`${bin}.ps-result`, JSON.stringify({ worktrees: [{ bot: main, botHome: true, agents: [] }] }));
-  assert.deepEqual((await get(chats)).chats.map(c => c.open), [false, false, false]);
+});
+
+test('open は Bot ホームの PC タブで決め、Home は常に開き、タブを読めなければ全件開く', async t => {
+  const { bin, calls } = recordOrcaCalls(t);
+  // The bot home has agents running in the background; only the tab strip decides open.
+  writeFileSync(`${bin}.ps-result`, JSON.stringify({ worktrees: [{ bot: 'メインBot', botHome: true, worktreeId: 'home-main',
+    agents: [{ state: 'working', orcaSessionId: 'old' }, { state: 'done', orcaSessionId: 'no-time' }] }] }));
+  const asked: string[][] = [];
+  let tabs: string[] | null = ['no-time'];
+  const write: OrcaWrite = {
+    ...createOrcaWrite(join(tokenDir, 'missing-device')),
+    async tabs(worktrees) {
+      asked.push(worktrees);
+      if (!tabs) throw new OrcaWriteError('orca_failed');
+      return new Map(worktrees.map(worktree => [worktree, tabs!]));
+    }
+  };
+  const server = await listenApi(t, undefined, bin, undefined, write);
+  const get = async () => (await (await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}${chats}`,
+    { headers: { Authorization: `Bearer ${token}` } })).json()).chats.map((c: { id: string; open: boolean }) => [c.id, c.open]);
+  assert.deepEqual(await get(), [['new', true], ['old', false], ['no-time', true]]);
+  assert.deepEqual(asked, [['home-main']]);
+  tabs = null;
+  assert.deepEqual(await get(), [['new', true], ['old', true], ['no-time', true]]);
+  assert.equal(calls().filter(call => call === 'worktree ps --json').length, 1);
 });
 
 test('worktree ps の失敗や不正な形式では、3つの API が 200 で稼働なしを返す', async t => {
