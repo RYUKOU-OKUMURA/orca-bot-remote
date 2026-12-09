@@ -253,7 +253,7 @@ internal fun HomeScreen(
     var expandedBot by rememberSaveable { mutableStateOf<String?>(null) }
     var inlineHistory by rememberSaveable(expandedBot) { mutableStateOf(false) }
     val inlineChats = expandedBot?.let { bot ->
-        liveScreenModel(api, ScreenUpdates.BOTS, "inline chats: $bot") { api.chats(bot).also { meta.observeChats(bot, it.chats) } }
+        liveScreenModel(api, ScreenUpdates.CHATS, "inline chats: $bot") { api.chats(bot).also { meta.observeChats(bot, it.chats) } }
     }
     val refresh = {
         SecretaryBoardWidgetProvider.requestRefresh(context)
@@ -407,7 +407,7 @@ internal fun ChatsScreen(
     openNewChat: () -> Unit,
     openChat: (Chat) -> Unit,
 ) {
-    val model = liveScreenModel(api, ScreenUpdates.BOTS) { api.chats(bot).also { meta.observeChats(bot, it.chats) } }
+    val model = liveScreenModel(api, ScreenUpdates.CHATS) { api.chats(bot).also { meta.observeChats(bot, it.chats) } }
     LaunchedEffect(refreshChats) {
         if (refreshChats) {
             model.load(afterCurrent = true)

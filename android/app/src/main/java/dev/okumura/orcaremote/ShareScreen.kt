@@ -45,7 +45,7 @@ internal fun ShareScreen(api: OrcaApi, meta: ChatMetaStore, back: () -> Unit, se
                 }
             }
         } else {
-            val chats = screenModel("share chats/$bot") { api.chats(bot).chats }
+            val chats = liveScreenModel(api, ScreenUpdates.CHATS, "share chats/$bot") { api.chats(bot).chats }
             var showHistory by rememberSaveable(bot) { mutableStateOf(false) }
             androidx.compose.foundation.layout.Column(modifier) {
                 ListRow("新しいチャットで送る", { select(bot, null) }, leading = { OrcaIcon(R.drawable.ic_new) })

@@ -40,6 +40,8 @@ internal suspend fun readEvents(reader: BufferedReader, receive: suspend (Stream
     val at: Long,
     val board: Boolean = false,
     val memoTasks: Boolean = false,
+    /** PC tabs opened or closed; only chat lists follow it. */
+    val chats: Boolean = false,
 )
 
 internal enum class SyncTarget { NOTIFICATIONS, BOARD, BOTH }
@@ -60,17 +62,24 @@ internal fun ChangeEvent.syncTarget(): SyncTarget? = when {
 }
 
 internal enum class ScreenUpdates {
-    BOTS, ITEMS, SUMMARY, TASKS;
+    BOTS, CHATS, ITEMS, SUMMARY, TASKS;
 
     fun affected(change: ChangeEvent): Boolean = when (this) {
         BOTS -> change.bots || change.items
+        CHATS -> change.bots || change.items || change.chats
         ITEMS -> change.items
         SUMMARY -> change.summary
         TASKS -> change.memoTasks
     }
 }
 
-private val allChanges = ChangeEvent(items = true, summary = true, bots = true, at = 0, board = true, memoTasks = true)
+private val allChanges = ChangeEvent(items = true, summary = true, bots = true, at = 0, board = true, memoTasks = true, chats = true)
+
+/** Every change reaches open screens; only [syncTarget] changes also refresh notifications and widgets. */
+internal suspend fun deliver(change: ChangeEvent, publish: suspend (ChangeEvent) -> Unit, sync: suspend (SyncTarget) -> Unit) {
+    publish(change)
+    change.syncTarget()?.let { sync(it) }
+}
 
 internal object ForegroundUpdates {
     private val changes = MutableSharedFlow<Pair<Connection, ChangeEvent>>()

@@ -130,11 +130,11 @@ class RealtimeNotificationService : Service() {
                                 response.code == 401 || response.code == 404 -> End.STOP
                                 response.isSuccessful && response.body.contentType()?.subtype == "event-stream" -> {
                                     readEvents(response.body.charStream().buffered()) { event ->
-                                        val change = event.changes()
-                                        change?.syncTarget()?.let { target ->
+                                        event.changes()?.let { change ->
                                             failures = 0
-                                            ForegroundUpdates.publish(connection, change)
-                                            NotificationSync.sync(this@RealtimeNotificationService, target)
+                                            deliver(change, { ForegroundUpdates.publish(connection, it) }) {
+                                                NotificationSync.sync(this@RealtimeNotificationService, it)
+                                            }
                                         }
                                     }
                                     End.RETRY

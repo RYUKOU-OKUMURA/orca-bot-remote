@@ -57,9 +57,22 @@ class EventStreamTest {
             """{"at":2,"items":false,"summary":false,"bots":false,"board":true,"memoTasks":true}""",
         ))
         assertTrue(affected("""{"at":2,"items":false,"summary":false,"bots":false,"board":true}""").isEmpty())
-        assertEquals(listOf(ScreenUpdates.BOTS, ScreenUpdates.ITEMS), affected(
+        assertEquals(listOf(ScreenUpdates.BOTS, ScreenUpdates.CHATS, ScreenUpdates.ITEMS), affected(
             """{"at":2,"items":true,"summary":false,"bots":false,"board":true}""",
         ))
+    }
+
+    @Test fun pcTabChangesRefreshOnlyChatListsAndNeverNotificationsOrWidgets() = runTest {
+        val json = """{"at":3,"items":false,"summary":false,"bots":false,"board":false,"memoTasks":false,"chats":true}"""
+        val change = checkNotNull(StreamEvent("change", json).changes())
+        assertEquals(listOf(ScreenUpdates.CHATS), ScreenUpdates.entries.filter { it.affected(change) })
+        val published = mutableListOf<ChangeEvent>()
+        val synced = mutableListOf<SyncTarget>()
+        deliver(change, { published.add(it) }) { synced.add(it) }
+        assertEquals(listOf(change), published)
+        assertTrue(synced.isEmpty())
+        deliver(change.copy(chats = false, bots = true), { published.add(it) }) { synced.add(it) }
+        assertEquals(listOf(SyncTarget.BOTH), synced)
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)
