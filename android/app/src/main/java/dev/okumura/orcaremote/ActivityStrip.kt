@@ -43,7 +43,10 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.runtime.remember
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -67,6 +70,14 @@ internal fun BoardSnapshot.stripGroups(today: LocalDate, zone: ZoneId = ZoneId.s
 }
 
 private const val StripRowCap = 20
+
+/** Spreads the groups across the line while all of them fit on it; once they wrap, each line starts at the left. */
+private class SpreadWhenWhole(private val count: Int) : Arrangement.Horizontal {
+    override fun Density.arrange(totalSize: Int, sizes: IntArray, layoutDirection: LayoutDirection, outPositions: IntArray) =
+        with(if (sizes.size == count) Arrangement.SpaceBetween else Arrangement.Start) {
+            arrange(totalSize, sizes, layoutDirection, outPositions)
+        }
+}
 
 /** With [OrcaGap] outside, puts the numbers on the page's 16dp edge while the ripple reaches past them. */
 private val StripCellPadding = OrcaInset - OrcaGap
@@ -100,7 +111,7 @@ internal fun ActivityStrip(
         // Number over label: three groups fit one line at 320dp; with large fonts whole groups wrap, never a label.
         FlowRow(
             Modifier.fillMaxWidth().padding(horizontal = OrcaGap),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = remember(groups.size) { SpreadWhenWhole(groups.size) },
         ) {
             for ((group, view) in groups) {
                 val count = view.count
