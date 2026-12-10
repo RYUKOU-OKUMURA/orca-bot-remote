@@ -160,6 +160,21 @@ test('応答前の切断は読み取りなら orca_failed、書き込みなら u
   assert.equal(host.closes(), 2);
 });
 
+test('回答は質問IDを Orca へ運び、item_changed は conflict として拒否する', async t => {
+  let reply: object = { result: { eventId: 'e1' } };
+  const host = fakeHost(t, () => reply);
+  const write = createOrcaWrite(deviceFile(t));
+  await write.answer('uid-7', '回答', AbortSignal.timeout(1000), 'e51');
+  await write.answer('uid-7', '回答', AbortSignal.timeout(1000));
+  reply = { error: { code: 'item_changed' } };
+  await assert.rejects(write.answer('uid-7', '回答', AbortSignal.timeout(1000), 'e50'), { code: 'conflict' });
+  assert.deepEqual(host.calls.map(call => call.params), [
+    { item: 'uid-7', text: '回答', questionId: 'e51' },
+    { item: 'uid-7', text: '回答' },
+    { item: 'uid-7', text: '回答', questionId: 'e50' }
+  ]);
+});
+
 test('偽ホストの確定拒否と結果不明の応答を区別して再送しない', async t => {
   const cases = [
     ['not_found', 'not_found'],

@@ -1039,8 +1039,8 @@ test('Orca CLI の失敗時は CLI の出力をレスポンス本文にもログ
 });
 
 function fakeWrite(calls: string[][], failure?: OrcaWriteError['code']): OrcaWrite {
-  async function record(method: string, id: string, text: string) {
-    calls.push([method, id, text]);
+  async function record(method: string, id: string, text: string, ...rest: string[]) {
+    calls.push([method, id, text, ...rest]);
     if (failure) throw new OrcaWriteError(failure);
   }
   return {
@@ -1050,7 +1050,7 @@ function fakeWrite(calls: string[][], failure?: OrcaWriteError['code']): OrcaWri
       return openChat;
     },
     send: (id, text) => record('send', id, text),
-    answer: (uid, text) => record('answer', uid, text)
+    answer: (uid, text, _signal, questionId) => record('answer', uid, text, ...(questionId ? [questionId] : []))
   };
 }
 
@@ -1149,7 +1149,14 @@ test('回答は表示した質問のイベントIDが現在の質問と違えば
   assert.deepEqual(calls, []);
   assert.equal((await post(answer, JSON.stringify({ text: '進める', questionId: 'e51' }))).status, 200);
   assert.equal((await post(answer, JSON.stringify({ text: '進める', questionId: 5 }))).status, 400);
-  assert.deepEqual(calls, [['answer', 'uid-7', '進める']]);
+  assert.deepEqual(calls, [['answer', 'uid-7', '進める', 'e51']]);
+});
+
+test('Orca が質問の差し替わりで拒否（item_changed）したら409を返す', async t => {
+  const post = await writeApi(t, { ...fakeWrite([]), async answer() { throw new OrcaWriteError('conflict'); } });
+  const response = await post(answer, JSON.stringify({ text: '進める', questionId: 'e51' }));
+  assert.equal(response.status, 409);
+  assert.equal((await response.json()).error, 'conflict');
 });
 
 async function waitForAnswerLookups(t: TestContext, cliCalls: () => string[], count: number) {

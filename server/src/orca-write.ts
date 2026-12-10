@@ -26,7 +26,8 @@ export type OrcaWrite = {
   commands: (chatId: string, signal: AbortSignal) => Promise<ReturnType<typeof commandMenu>>;
   command: (chatId: string, command: Command, signal: AbortSignal) => Promise<void>;
   upload: (chatId: string, upload: Upload, signal: AbortSignal) => Promise<Uploaded>;
-  answer: (uid: string, text: string, signal: AbortSignal) => Promise<void>;
+  /** questionId makes Orca refuse the answer if the item's question has changed meanwhile. */
+  answer: (uid: string, text: string, signal: AbortSignal, questionId?: string) => Promise<void>;
   /** Read-only: the chat session IDs open as PC tabs in each worktree, sorted. Unreadable worktrees are left out. */
   tabs: (worktrees: string[], signal: AbortSignal) => Promise<Map<string, string[]>>;
 };
@@ -64,7 +65,7 @@ function historyMessage({ agentId, body }: HistoryItem): HistoryMessage | null {
 }
 
 export class OrcaWriteError extends Error {
-  readonly code: 'write_unavailable' | 'orca_failed' | 'unknown_result' | 'not_found';
+  readonly code: 'write_unavailable' | 'orca_failed' | 'unknown_result' | 'not_found' | 'conflict';
 
   constructor(code: OrcaWriteError['code']) {
     super(code);
@@ -219,6 +220,10 @@ export async function withOrcaDevice<T>(
       if (code === 'unauthorized' || code === 'device_revoked') throw new OrcaWriteError('write_unavailable');
       if (code === 'not_found' && ['agentSession.commands', 'agentSession.options', 'agentSession.setOption',
         'agentSession.conversationCommand'].includes(method)) throw new OrcaWriteError('not_found');
+      // The question the answer was written for is no longer the item's current one.
+      if (method === 'bots.items.owner.comment' && (code === 'item_changed' || code === 'question_closed')) {
+        throw new OrcaWriteError('conflict');
+      }
       if ((method === 'bots.items.owner.comment' && code === 'not_found') ||
           (method === 'bots.session.start' && code === 'bot_not_found')) throw new OrcaWriteError('not_found');
       if ((method === 'bots.session.start' || method === 'bots.items.owner.comment') &&
@@ -462,9 +467,10 @@ export function createOrcaWrite(file = DEVICE_FILE): OrcaWrite {
       });
       return result;
     },
-    async answer(uid, text, signal) {
+    async answer(uid, text, signal, questionId) {
       await withOrcaDevice(readDevice(file), signal, async call => {
-        const result = await call<{ eventId: string }>('bots.items.owner.comment', { item: uid, text }, true);
+        const result = await call<{ eventId: string }>(
+          'bots.items.owner.comment', { item: uid, text, ...(questionId ? { questionId } : {}) }, true);
         if (typeof result?.eventId !== 'string' || !result.eventId) throw new OrcaWriteError('unknown_result');
       });
     }
