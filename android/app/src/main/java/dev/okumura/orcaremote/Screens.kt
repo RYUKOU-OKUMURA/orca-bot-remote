@@ -1029,61 +1029,67 @@ internal fun ItemScreen(
                         }
                     }
                     val several = question.questions.size > 1
-                    question.questions.forEach { ask ->
-                        // A question and its choices read as one block; the page's 16dp gap separates blocks.
-                        Column(verticalArrangement = Arrangement.spacedBy(OrcaChoiceGap)) {
-                            if (ask.prompt.isNotBlank()) {
-                                Text(ask.prompt, Modifier.padding(bottom = 4.dp),
-                                    style = if (several) MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineSmall)
-                            }
-                            if (canAnswer) ask.options.forEachIndexed { index, option ->
-                                val text = answerText(ask, option.label, several)
-                                if (index == ask.recommended) {
-                                    OrcaButton({ choose(text) }, Modifier.fillMaxWidth(), enabled) { ChoiceLabel("${option.label}（おすすめ）") }
-                                } else {
-                                    OrcaOutlinedButton({ choose(text) }, Modifier.fillMaxWidth(), enabled) { ChoiceLabel(option.label) }
+                    // Questions sit a section apart, so each prompt plainly owns the choices under it.
+                    if (question.questions.isNotEmpty()) Column(verticalArrangement = Arrangement.spacedBy(OrcaSection)) {
+                        question.questions.forEach { ask ->
+                            // A question and its choices read as one block.
+                            Column(verticalArrangement = Arrangement.spacedBy(OrcaChoiceGap)) {
+                                if (ask.prompt.isNotBlank()) {
+                                    Text(ask.prompt, Modifier.padding(bottom = 4.dp),
+                                        style = if (several) MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineSmall)
                                 }
-                            }
-                        }
-                    }
-                    if (hasReasonContent(question)) {
-                        FoldHeader("理由", null, reasonOpen, inset = 0.dp) { reasonOpen = !reasonOpen }
-                        if (reasonOpen) {
-                            question.reason?.let { MarkdownText(it) }
-                            // Details stay with their own question: the same label can recur in several.
-                            question.questions.filter { ask -> ask.options.any { it.detail != null } }.forEach { ask ->
-                                if (ask.prompt.isNotBlank()) Text(ask.prompt, style = MaterialTheme.typography.titleSmall)
-                                ask.options.filter { it.detail != null }.forEach { option ->
-                                    Text("${option.label}：${option.detail}", style = MaterialTheme.typography.bodyMedium)
-                                }
-                            }
-                        }
-                    }
-                    OrcaTextButton(
-                        onClick = {
-                            explaining = true
-                            explainError = null
-                            scope.launch {
-                                val failure = try {
-                                    // A confidential bot's item is explained in its own chat, never the main bot's.
-                                    val own = bot in ConfidentialBots
-                                    val target = if (own) bot else MainBotName
-                                    val chatId = if (own) item.chatId else explainChat(api.chats(MainBotName).chats)?.id
-                                    if (chatId == null) {
-                                        "送り先のチャットがありません"
+                                if (canAnswer) ask.options.forEachIndexed { index, option ->
+                                    val text = answerText(ask, option.label, several)
+                                    if (index == ask.recommended) {
+                                        OrcaButton({ choose(text) }, Modifier.fillMaxWidth(), enabled) { ChoiceLabel("${option.label}（おすすめ）") }
                                     } else {
-                                        api.sendMessage(target, chatId, explainRequest(bot, number, item.title, question))
-                                        openChat(target, chatId, if (own) item.title else "Home Chat")
-                                        null
+                                        OrcaOutlinedButton({ choose(text) }, Modifier.fillMaxWidth(), enabled) { ChoiceLabel(option.label) }
                                     }
-                                } catch (failure: ApiFailure) { failure.error.text }
-                                explaining = false
-                                explainError = failure
+                                }
                             }
-                        },
-                        enabled = !explaining && !sender.sending,
-                        flush = true,
-                    ) { Text("よく分からん") }
+                        }
+                    }
+                    // The two ways to learn more share one line under the choices, the reason opening below it.
+                    Row(horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
+                        if (hasReasonContent(question)) {
+                            FoldHeader("理由", null, reasonOpen, Modifier.weight(1f), inset = 0.dp) { reasonOpen = !reasonOpen }
+                        }
+                        OrcaTextButton(
+                            onClick = {
+                                explaining = true
+                                explainError = null
+                                scope.launch {
+                                    val failure = try {
+                                        // A confidential bot's item is explained in its own chat, never the main bot's.
+                                        val own = bot in ConfidentialBots
+                                        val target = if (own) bot else MainBotName
+                                        val chatId = if (own) item.chatId else explainChat(api.chats(MainBotName).chats)?.id
+                                        if (chatId == null) {
+                                            "送り先のチャットがありません"
+                                        } else {
+                                            api.sendMessage(target, chatId, explainRequest(bot, number, item.title, question))
+                                            openChat(target, chatId, if (own) item.title else "Home Chat")
+                                            null
+                                        }
+                                    } catch (failure: ApiFailure) { failure.error.text }
+                                    explaining = false
+                                    explainError = failure
+                                }
+                            },
+                            enabled = !explaining && !sender.sending,
+                            flush = true,
+                        ) { Text("よく分からん") }
+                    }
+                    if (hasReasonContent(question) && reasonOpen) {
+                        question.reason?.let { MarkdownText(it) }
+                        // Details stay with their own question: the same label can recur in several.
+                        question.questions.filter { ask -> ask.options.any { it.detail != null } }.forEach { ask ->
+                            if (ask.prompt.isNotBlank()) Text(ask.prompt, style = MaterialTheme.typography.titleSmall)
+                            ask.options.filter { it.detail != null }.forEach { option ->
+                                Text("${option.label}：${option.detail}", style = MaterialTheme.typography.bodyMedium)
+                            }
+                        }
+                    }
                     explainError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 }
             }
