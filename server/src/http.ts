@@ -138,9 +138,9 @@ function readJson(request: IncomingMessage, signal: AbortSignal, maxBodyBytes: n
 }
 
 export function createApi({ orcaBin, digest, summaryId, write = createOrcaWrite(), shutdownSignal, appDir,
-  pollIntervalMs, keepaliveIntervalMs, tasksFile, settingsFile, chatImages = createChatImages() }: {
+  pollIntervalMs, keepaliveIntervalMs, tasksFile, profileDir, chatImages = createChatImages() }: {
   orcaBin: string; digest: Buffer; summaryId?: string; write?: OrcaWrite; shutdownSignal?: AbortSignal; appDir?: string;
-  pollIntervalMs?: number; keepaliveIntervalMs?: number; tasksFile?: string; settingsFile?: string;
+  pollIntervalMs?: number; keepaliveIntervalMs?: number; tasksFile?: string; profileDir?: string;
   chatImages?: ReturnType<typeof createChatImages>;
 }, requestTimeoutMs = 55_000) {
   const appRelease = createAppRelease(appDir);
@@ -319,7 +319,7 @@ export function createApi({ orcaBin, digest, summaryId, write = createOrcaWrite(
       if (bots) return send(200, { bots: await orca.bots() });
       if (items) return send(200, { items: await orca.items() });
       if (summary) return send(200, { summary: await orca.summary() });
-      if (quota) return send(200, await orca.quota(settingsFile));
+      if (quota) return send(200, await orca.quota(profileDir));
 
       const chatId = action ? decode(action[2]) : '';
       if (action && !uuid.test(chatId)) return send(404, notFound);
