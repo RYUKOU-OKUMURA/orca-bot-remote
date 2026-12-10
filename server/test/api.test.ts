@@ -1639,3 +1639,51 @@ test('Bot のエージェントとモデル選択肢を返し、モデルが取�
   assert.equal(wrong.status, 405);
   assert.equal(wrong.headers.get('allow'), 'GET');
 });
+
+test('quota は ok の提供元だけを表示に要る値で返し、設定の使用/残りに従う', async t => {
+  const dir = mkdtempSync(join(tokenDir, 'quota-'));
+  const settingsFile = join(dir, 'orca-data.json');
+  writeFileSync(settingsFile, JSON.stringify({ ui: { usagePercentageDisplay: 'remaining' } }));
+  const server = createApi({
+    ...readConfig({ HOST: '100.113.115.59', TOKEN_FILE: join(tokenDir, 'token'), ORCA_BIN: orcaBin }),
+    write: createOrcaWrite(join(tokenDir, 'missing-device')), settingsFile
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(async () => { server.close(); server.closeAllConnections(); await once(server, 'close'); });
+  const get = (path: string, status = 200) => fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}${path}`, {
+    headers: { Authorization: `Bearer ${token}` }
+  }).then(async r => { assert.equal(r.status, status); return r.json(); });
+
+  const body = await get('/api/quota');
+  assert.equal(JSON.stringify(body).includes('LEAK-CANARY'), false);
+  assert.deepEqual(body, {
+    display: 'left',
+    providers: [
+      { id: 'claude', name: 'Claude Code', plan: 'max_5x', windows: [
+        { group: null, minutes: 300, usedPercent: 36, resetsAt: 1 },
+        { group: null, minutes: 10080, usedPercent: 28, resetsAt: 2 },
+        { group: 'Fable', minutes: 10080, usedPercent: 5, resetsAt: 2 }
+      ] },
+      { id: 'codex', name: 'Codex', plan: null, windows: [{ group: null, minutes: 10080, usedPercent: 25, resetsAt: 3 }] },
+      // The weekly row repeats the Gemini bucket, so only the buckets remain.
+      { id: 'antigravity', name: 'Antigravity', plan: null, windows: [
+        { group: 'Gemini', minutes: 10080, usedPercent: 93, resetsAt: 7 },
+        { group: 'Claude/GPT', minutes: 300, usedPercent: 0, resetsAt: null }
+      ] },
+      { id: 'cursor', name: 'Cursor', plan: null, windows: [
+        { group: 'Cursor Models', minutes: 43200, usedPercent: 0, resetsAt: 9 },
+        { group: null, minutes: 43200, usedPercent: 0, resetsAt: 9 }
+      ] }
+    ]
+  });
+  writeFileSync(settingsFile, 'not json');
+  assert.equal((await get('/api/quota')).display, 'used');
+});
+
+test('quota は Orca の取得に失敗すると 502 を返す', async t => {
+  const { bin } = recordOrcaCalls(t);
+  writeFileSync(`${bin}.fail-account`, '');
+  const get = await openApi(t, undefined, bin);
+  assert.equal((await get('/api/quota', 502)).error, 'orca_failed');
+});
