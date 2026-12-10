@@ -33,7 +33,7 @@ internal fun responseActions(options: List<String>) =
 internal fun responseText(inline: Boolean, choice: String?, remoteResult: CharSequence?): String? =
     (if (inline) remoteResult?.toString()?.trim() else choice)?.takeIf { it.isNotBlank() }
 
-internal fun Notification.Builder.addResponseActions(context: Context, target: Uri, options: List<String>, questionId: String?) {
+internal fun Notification.Builder.addResponseActions(context: Context, target: Uri, options: List<String>, questionId: String) {
     val noticeId = UUID.randomUUID().toString()
     addExtras(Bundle().apply { putString(NoticeKey, noticeId) })
     responseActions(options).forEachIndexed { index, action ->
@@ -80,10 +80,11 @@ class NotificationActionReceiver : BroadcastReceiver() {
                     }
                 }
                 fun sameConnectionId() = prefs.getString(NotificationConnectionId, "") == intent.getStringExtra(NotificationConnectionId)
+                val questionId = intent.getStringExtra(QuestionKey)
                 val connection = notificationSettingsMutex.withLock {
                     val notification = current()?.takeUnless { it.actions.isNullOrEmpty() } ?: return@launch
                     val saved = prefs.enabledConnection()
-                    if (saved == null || !sameConnectionId()) {
+                    if (saved == null || !sameConnectionId() || questionId.isNullOrBlank()) {
                         update(notification, "送信できませんでした。アプリで確認してください。")
                         return@launch
                     }
@@ -94,7 +95,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
                 // Broadcasts have a short execution budget. A timed-out write must never be replayed.
                 val error = try {
                     val sent = withTimeoutOrNull(8_000) {
-                        api.answer(bot, number, text, intent.getStringExtra(QuestionKey))
+                        api.answer(bot, number, text, questionId)
                         true
                     }
                     if (sent == true) null else ApiError.UNKNOWN_RESULT

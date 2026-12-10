@@ -884,6 +884,8 @@ internal fun ItemScreen(
         val handle = createSavedStateHandle()
         SendModel(handle, onFailure = {
             if (it == ApiError.CONFLICT) {
+                // The next answer is bound to the question the refreshed card shows.
+                handle[AnsweredQuestion] = null
                 refreshAfterAnswer()
                 model.load(afterCurrent = true)
             }
@@ -898,9 +900,7 @@ internal fun ItemScreen(
     }
     var choice by rememberSaveable { mutableStateOf<String?>(null) }
     var choiceId by rememberSaveable { mutableStateOf<String?>(null) }
-    // Typed answers go to the question on screen when the button is pressed.
     val shownQuestion = model.data?.question?.eventId
-    LaunchedEffect(shownQuestion) { sender.savedState[AnsweredQuestion] = shownQuestion }
     var reasonOpen by rememberSaveable { mutableStateOf(false) }
     var explaining by remember { mutableStateOf(false) }
     var explainError by remember { mutableStateOf<String?>(null) }
@@ -985,7 +985,9 @@ internal fun ItemScreen(
                         FoldHeader("理由", null, reasonOpen) { reasonOpen = !reasonOpen }
                         if (reasonOpen) {
                             question.reason?.let { MarkdownText(it) }
-                            question.questions.forEach { ask ->
+                            // Details stay with their own question: the same label can recur in several.
+                            question.questions.filter { ask -> ask.options.any { it.detail != null } }.forEach { ask ->
+                                if (ask.prompt.isNotBlank()) Text(ask.prompt, style = MaterialTheme.typography.titleSmall)
                                 ask.options.filter { it.detail != null }.forEach { option ->
                                     Text("${option.label}：${option.detail}", style = MaterialTheme.typography.bodyMedium)
                                 }
@@ -1021,7 +1023,9 @@ internal fun ItemScreen(
             }
             if (canAnswer || sender.draft.isNotEmpty()) {
                 DraftField(sender, "自分の言葉で答える", Modifier.fillMaxWidth(), enabled = canAnswer)
-                SendButton(sender, Modifier.fillMaxWidth(), enabled = canAnswer)
+                // A typed answer is tied to the question on screen when it is first sent; a resend keeps that tie.
+                SendButton(sender, Modifier.fillMaxWidth(), enabled = canAnswer,
+                    beforeSubmit = { sender.savedState[AnsweredQuestion] = shownQuestion })
             }
             SendStatus(
                 sender, settings,
@@ -1105,7 +1109,7 @@ internal fun DraftField(
 @Composable
 internal fun SendButton(
     sender: SendModel<*>, modifier: Modifier = Modifier, enabled: Boolean = true, onClick: (() -> Unit)? = null,
-    label: String = "送信",
+    label: String = "送信", beforeSubmit: () -> Unit = {},
 ) {
     val focus = LocalFocusManager.current
     var resendText by remember { mutableStateOf<String?>(null) }
@@ -1120,7 +1124,10 @@ internal fun SendButton(
         onClick = {
             focus.clearFocus()
             if (onClick != null) onClick()
-            else if (sender.deliveryUncertain) resendText = sender.draft else sender.submit(sender.draft)
+            else if (sender.deliveryUncertain) resendText = sender.draft else {
+                beforeSubmit()
+                sender.submit(sender.draft)
+            }
         },
         enabled = enabled && !sender.sending && sender.result == null && sender.chat?.reading != true &&
             (sender.draft.isNotBlank() || !sender.chat?.attachments.isNullOrEmpty()),

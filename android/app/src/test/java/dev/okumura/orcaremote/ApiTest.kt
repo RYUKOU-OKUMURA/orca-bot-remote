@@ -145,11 +145,11 @@ class ApiTest {
     }
 
     @Test
-    fun explainGoesToHomeThenTheNewestOpenChatThenAnyChat() {
+    fun explainGoesToHomeElseTheFirstChatEvenIfItIsNotAPcTab() {
         fun chat(id: String, home: Boolean = false, open: Boolean = true) = Chat(id, home = home, open = open)
         assertEquals("h", explainChat(listOf(chat("a"), chat("h", home = true)))?.id)
-        assertEquals("b", explainChat(listOf(chat("a", open = false), chat("b")))?.id)
-        assertEquals("a", explainChat(listOf(chat("a", open = false)))?.id)
+        // The list is newest first, so the first row is the newest chat even when only an older one is a PC tab.
+        assertEquals("new", explainChat(listOf(chat("new", open = false), chat("old")))?.id)
         assertNull(explainChat(emptyList()))
     }
 

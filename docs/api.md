@@ -90,7 +90,7 @@
 | --- | --- | --- |
 | `POST /api/bots/{botName}/chats` | `{"text":string,"agent":string?,"model":string?,"effort":string?}` | `201 {"chatId":string}`。新規チャットを開いて本人として入力します。Orca が開いている空のチャットを再利用する場合があります。`agent`、`model`、`effort` は後述 |
 | `POST /api/bots/{botName}/chats/{chatId}/messages` | `{"text":string}` | `202 {"ok":true}`。指定した Bot のチャットに本人として入力します |
-| `POST /api/items/{botName}/{number}/answer` | `{"text":string,"questionId":string?}` | `200 {"ok":true}`。判断待ちに本人として回答します。選択肢ボタンの場合はラベル（質問が複数なら `質問 → ラベル`）を指定します。`questionId` は画面が示した質問のイベントIDで、現在の質問と違えば `409` で拒否します |
+| `POST /api/items/{botName}/{number}/answer` | `{"text":string,"questionId":string?}` | `200 {"ok":true}`。判断待ちに本人として回答します。選択肢ボタンの場合はラベル（質問が複数なら `質問 → ラベル`）を指定します。`questionId` は画面が示した質問のイベントIDで、現在の質問と違えば `409` で拒否します（Orca へも同じIDを渡し、書き込み時に差し替わっていても `409`） |
 
 | HTTP | JSON | 条件 |
 | --- | --- | --- |

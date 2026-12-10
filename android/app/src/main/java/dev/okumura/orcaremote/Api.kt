@@ -145,9 +145,8 @@ internal fun answerText(question: AskQuestion, label: String, several: Boolean):
 internal fun hasReasonContent(question: Question) =
     question.reason != null || question.questions.any { q -> q.options.any { it.detail != null } }
 
-/** Same pick as the server's options chat: Home, else the newest open chat. */
-internal fun explainChat(chats: List<Chat>): Chat? =
-    chats.firstOrNull { it.home } ?: chats.firstOrNull { it.open } ?: chats.firstOrNull()
+/** Same pick as the server's options chat: Home, else the first chat (the list is newest first). */
+internal fun explainChat(chats: List<Chat>): Chat? = chats.firstOrNull { it.home } ?: chats.firstOrNull()
 
 /** The BOSS-voiced request that asks a bot to explain one approval in plain words. */
 internal fun explainRequest(bot: String, number: Long, title: String, question: Question) = buildString {

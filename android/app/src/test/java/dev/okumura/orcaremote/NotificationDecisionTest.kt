@@ -1,6 +1,7 @@
 package dev.okumura.orcaremote
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -73,5 +74,40 @@ class NotificationDecisionTest {
     fun aFailedReadKeepsTheHistory() {
         val previous = NotificationHistory(setOf("7:メインBot"))
         assertEquals(previous, decideNotifications(previous, null).history)
+    }
+
+    @Test
+    fun legacyHistoryKeysAreMigratedWithoutRenotifying() {
+        val previous = NotificationHistory(setOf("7:メインBot", "8:メインBot"))
+        val current = listOf(item(7, questionId = "e1"), item(9, questionId = "e3"))
+        val result = decideNotifications(previous, current)
+
+        assertEquals(listOf(item(9, questionId = "e3")), result.newItems)
+        assertEquals(setOf("7:メインBot:e1", "9:メインBot:e3"), result.history.items)
+        assertTrue(decideNotifications(result.history, current).newItems.isEmpty())
+
+        val denied = decideNotifications(previous, current, canNotifyItems = false)
+        assertEquals(setOf("7:メインBot:e1"), denied.history.items)
+    }
+
+    private fun detail(status: String = "needs_you", eventId: String? = "e2") =
+        ItemDetail("メインBot", 7, "t", status, question = Question("q", emptyList(), eventId))
+
+    @Test
+    fun aNotificationIsConfirmedOnlyByAReadableDetailThatStillWaits() {
+        val listed = item(7, questionId = "e1")
+        assertNull(confirmedItem(listed, null))
+        assertNull(confirmedItem(listed, detail(status = "working")))
+        // The detail's question ID, not the list's, is what gets notified and recorded.
+        assertEquals("e2", confirmedItem(listed, detail())?.questionId)
+        assertEquals("e1", confirmedItem(listed, detail(eventId = null))?.questionId)
+    }
+
+    @Test
+    fun notificationButtonsNeedTheQuestionIdTheyAnswerFor() {
+        assertEquals("e2", notificationAnswerId(detail()))
+        assertNull(notificationAnswerId(detail(eventId = null)))
+        assertNull(notificationAnswerId(detail(eventId = " ")))
+        assertNull(notificationAnswerId(null))
     }
 }

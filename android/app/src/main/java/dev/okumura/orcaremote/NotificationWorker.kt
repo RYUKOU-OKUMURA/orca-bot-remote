@@ -52,6 +52,8 @@ class NotificationWorker(context: Context, parameters: WorkerParameters) : Corou
     }
 }
 
+private val PendingItem.itemKey get() = "$bot:$number"
+
 private suspend fun <T> readOrNull(read: suspend () -> T): T? = try { read() } catch (_: ApiFailure) { null }
 
 internal object NotificationSync {
@@ -86,30 +88,35 @@ internal object NotificationSync {
                 manager.areNotificationsEnabled() && (manager.getNotificationChannel(it)?.importance ?: 0) > NotificationManager.IMPORTANCE_NONE
             }
         }
-        val newItems = decideNotifications(previous, items, canNotifyItems = delivery() != null).newItems
-        val details = newItems.map { item ->
-            async { item to readOrNull { api.item(item.bot, item.number) } }
+        val fresh = decideNotifications(previous, items, canNotifyItems = delivery() != null).newItems.map { it.notificationKey }.toSet()
+        val details = items.orEmpty().filter { it.status == "needs_you" && it.notificationKey in fresh }.map { item ->
+            async { item.itemKey to readOrNull { api.item(item.bot, item.number) } }
         }.awaitAll().toMap()
+        // A new item whose detail could not be read, or no longer waits, is left out of the history too:
+        // it is checked again next time instead of being recorded as notified.
+        val confirmed = items?.mapNotNull { item ->
+            if (item.status != "needs_you" || item.notificationKey !in fresh) item else confirmedItem(item, details[item.itemKey])
+        }
         notificationSettingsMutex.withLock {
             ensureActive()
             if (!connection.matches(prefs.enabledConnection()) || connectionId != prefs.getString(NotificationConnectionId, "")) return@withLock
             val itemChannel = delivery()
-            val decision = decideNotifications(previous, items, canNotifyItems = itemChannel != null)
+            val decision = decideNotifications(previous, confirmed, canNotifyItems = itemChannel != null)
             if (decision.history != previous && !prefs.editHistory(decision.history).commit()) {
                 prefs.editHistory(previous).apply()
                 return@withLock
             }
             decision.newItems.forEach { item ->
-                val detail = details[item]
-                // Answered on the PC since the list was read: nothing left to ask.
-                if (detail != null && detail.status != "needs_you") return@forEach
+                val detail = details[item.itemKey]
                 val target = notificationTarget("item", item.bot, item.number.toString())
                 val question = detail?.question
                 val asks = question?.questions.orEmpty()
+                val answerId = notificationAnswerId(detail)
                 manager.post(context, itemChannel!!, target, "判断待ち：${item.bot}",
                     asks.map { it.prompt }.filter(String::isNotBlank).joinToString("\n").ifBlank { question?.text?.ifBlank { null } ?: item.title }) {
+                    // Without the question's ID (an older server) the notification only opens the card.
                     // Label-only buttons are ambiguous when an item asks several questions.
-                    addResponseActions(context, target, asks.singleOrNull()?.options?.map { it.label }.orEmpty(), question?.eventId)
+                    if (answerId != null) addResponseActions(context, target, asks.singleOrNull()?.options?.map { it.label }.orEmpty(), answerId)
                 }
             }
             if (decision.remainingItems > 0) {
