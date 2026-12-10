@@ -238,3 +238,24 @@ internal fun chatOpenAction(bot: String, chatId: String, mainChatId: String?, ma
 /** The chat the main screen shows: the one it already chose, else the one it is about to choose from the server's list. */
 internal suspend fun resolveMainChatId(chosen: String?, fetch: suspend () -> List<Chat>): String? =
     chosen ?: runCatching { explainChat(fetch())?.id }.getOrNull()
+
+/** Only the list opened from the main title picks the main screen's chat; board tiles, sharing and tasks open it as usual. */
+internal fun picksInMain(bot: String, pick: Boolean, mainInStack: Boolean): Boolean =
+    pick && mainInStack && bot == MainBotName
+
+internal sealed interface MainChatMove {
+    data class Switch(val id: String) : MainChatMove
+    object Empty : MainChatMove
+    object Stay : MainChatMove
+}
+
+/** The shown chat's history is gone: move to the list's pick, or to the empty state; a failed list read leaves everything as is. */
+internal fun mainChatAfterMissing(shown: String, listed: List<Chat>?): MainChatMove {
+    val next = listed?.let { explainChat(it)?.id }
+    return when {
+        listed == null -> MainChatMove.Stay
+        next == null -> MainChatMove.Empty
+        next != shown -> MainChatMove.Switch(next)
+        else -> MainChatMove.Stay
+    }
+}

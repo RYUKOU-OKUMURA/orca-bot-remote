@@ -48,7 +48,9 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -89,6 +91,7 @@ internal fun Page(
     action: @Composable () -> Unit = {},
     snackbar: SnackbarHostState? = null,
     container: Color = MaterialTheme.colorScheme.background,
+    onTitleClick: (() -> Unit)? = null,
     content: @Composable (Modifier) -> Unit,
 ) {
     Scaffold(
@@ -101,10 +104,11 @@ internal fun Page(
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = container),
                     title = {
                         Text(
-                            title,
+                            if (onTitleClick != null) "$title ▾" else title,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.semantics { heading() },
+                            modifier = Modifier.semantics { heading() }
+                                .then(if (onTitleClick != null) Modifier.clickable(onClick = onTitleClick) else Modifier),
                         )
                     },
                     navigationIcon = {
@@ -235,7 +239,7 @@ private fun LoadError(
     }
 }
 
-/** The start screen: the main bot's conversation. Without a readable one, [fallBack] shows the bot list instead. */
+/** The start screen: the main bot's conversation. Only a missing main bot makes [fallBack] show the bot list instead. */
 @Composable
 internal fun MainScreen(
     api: OrcaApi,
@@ -244,38 +248,58 @@ internal fun MainScreen(
     isCurrent: Boolean,
     settings: () -> Unit,
     openBots: () -> Unit,
+    openChats: () -> Unit,
     openItem: (String, Long) -> Unit,
     openItems: () -> Unit,
     fallBack: () -> Unit,
 ) {
     val chats = liveScreenModel(api, ScreenUpdates.CHATS, "main chats") { api.chats(MainBotName).also { meta.observeChats(MainBotName, it.chats) } }
-    // The chat is fixed once found, so a later list change never swaps the conversation under the user.
-    var chatId by rememberSaveable { mutableStateOf<String?>(null) }
+    // The shown chat lives only here (the list screen writes its pick here too), so nothing can write it back and forth.
+    val shown by destination.getStateFlow<String?>(MainChatKey, null).collectAsState()
     val found = chats.data?.let { explainChat(it.chats) }
-    LaunchedEffect(found?.id) { if (chatId == null && found != null) chatId = found.id }
-    // Not while another screen is opening on top: falling back would pop it away too.
-    LaunchedEffect(chats.data, chats.error, isCurrent) {
-        if (isCurrent && chatId == null && (chats.error != null || (chats.data != null && found == null))) fallBack()
+    // Fixed once found, so a later list change never swaps the conversation under the user.
+    LaunchedEffect(found?.id) { if (shown == null && found != null) destination[MainChatKey] = found.id }
+    // Only a missing main bot leaves: any other failure keeps this screen with a retry, so the way back never disappears.
+    LaunchedEffect(chats.error, isCurrent) {
+        if (isCurrent && shown == null && chats.error == ApiError.NOT_FOUND) fallBack()
     }
-    val id = chatId
-    LaunchedEffect(id) { destination[MainChatKey] = id }
+    val id = shown
     if (id == null) {
-        Page(MainBotName) { modifier -> Box(modifier, contentAlignment = Alignment.Center) { CircularProgressIndicator() } }
+        Page(MainBotName, action = { IconButton(onClick = openBots) { OrcaIcon(R.drawable.ic_bots, "Bot一覧") } }, onTitleClick = openChats) { modifier ->
+            val error = chats.error
+            if (error != null) LoadError(chats, error, settings, modifier)
+            else if (chats.data == null) Box(modifier, contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+            else Column(modifier) {
+                ListRow(
+                    title = "新しく頼む",
+                    onClick = openChats,
+                    modifier = Modifier.padding(OrcaRowListPadding),
+                    leading = { OrcaIcon(R.drawable.ic_new, tint = MaterialTheme.colorScheme.primary) },
+                )
+            }
+        }
         return
     }
     val scope = rememberCoroutineScope()
-    ConversationScreen(
-        api, meta, MainBotName, id, MainBotName, destination, back = null, settings, openItem, openItems,
-        leadingAction = { IconButton(onClick = openBots) { OrcaIcon(R.drawable.ic_bots, "Bot一覧") } },
-        // The saved chat is gone (or the list is newer): pick again, and only if that fails too show the bot list.
-        historyNotFound = {
-            scope.launch {
-                chats.load(afterCurrent = true)
-                val next = chats.data?.let { explainChat(it.chats) }?.id
-                if (next != null && next != id) chatId = next else if (isCurrent) fallBack()
-            }
-        },
-    )
+    // Per chat: the scroll position, the draft and the send target all belong to the chat shown.
+    key(id) {
+        ConversationScreen(
+            api, meta, MainBotName, id, MainBotName, destination, back = null, settings, openItem, openItems,
+            onTitleClick = openChats,
+            leadingAction = { IconButton(onClick = openBots) { OrcaIcon(R.drawable.ic_bots, "Bot一覧") } },
+            // The chat is gone (or the list is newer): pick again; with none left the empty state offers a new one.
+            historyNotFound = {
+                scope.launch {
+                    chats.load(afterCurrent = true)
+                    when (val move = mainChatAfterMissing(id, if (chats.error == null) chats.data?.chats else null)) {
+                        is MainChatMove.Switch -> destination[MainChatKey] = move.id
+                        MainChatMove.Empty -> destination[MainChatKey] = null
+                        MainChatMove.Stay -> Unit
+                    }
+                }
+            },
+        )
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -287,6 +311,7 @@ internal fun HomeScreen(
     successShown: () -> Unit,
     refreshCounts: Boolean,
     countsRefreshStarted: () -> Unit,
+    back: (() -> Unit)?,
     settings: () -> Unit,
     openBot: (String) -> Unit,
     openItems: () -> Unit,
@@ -333,6 +358,7 @@ internal fun HomeScreen(
     }
     Page(
         "Bots",
+        back,
         action = { IconButton(onClick = settings) { OrcaIcon(R.drawable.ic_settings, "設定") } },
         snackbar = snackbar,
         container = MaterialTheme.colorScheme.surfaceContainer,
@@ -605,6 +631,7 @@ internal fun ConversationScreen(
     settings: () -> Unit,
     openItem: (String, Long) -> Unit = { _, _ -> },
     openItems: () -> Unit = {},
+    onTitleClick: (() -> Unit)? = null,
     leadingAction: @Composable () -> Unit = {},
     historyNotFound: () -> Unit = {},
 ) {
@@ -681,7 +708,7 @@ internal fun ConversationScreen(
         }
     }
     viewing?.let { ImageViewer(it, fetchImage) { viewing = null } }
-    Page(title, back = back?.let { { if (!sender.sending) it() } }, snackbar = snackbar, action = {
+    Page(title, back = back?.let { { if (!sender.sending) it() } }, snackbar = snackbar, onTitleClick = onTitleClick, action = {
         leadingAction()
         OrcaTextButton(onClick = {
             model.refresh()
