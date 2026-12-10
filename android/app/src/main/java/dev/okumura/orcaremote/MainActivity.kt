@@ -239,6 +239,14 @@ private fun RemoteApp(
         Unit
     }
 
+    // The main screen shows whichever of the main bot's chats is picked in the chat list, so picking one goes back to it.
+    val showInMain = { bot: String, shareId: String, chatId: String ->
+        val main = runCatching { nav.getBackStackEntry<MainRoute>() }.getOrNull()
+        val show = picksInMain(bot, shareId, main != null)
+        if (show) main?.savedStateHandle?.set(MainChatKey, chatId)
+        show && nav.popBackStack<MainRoute>(inclusive = false)
+    }
+
     if (api != null) RequestNotificationPermission(store)
 
     NavHost(nav, startDestination = if (settingsFirst) SettingsRoute else MainRoute()) {
@@ -262,6 +270,7 @@ private fun RemoteApp(
             if (api != null) MainScreen(
                 api, meta, entry.savedStateHandle, currentEntry == entry, openSettings,
                 openBots = { nav.navigate(HomeRoute()) { launchSingleTop = true } },
+                openChats = { nav.navigate(ChatsRoute(MainBotName)) { launchSingleTop = true } },
                 openItem = { itemBot, number -> nav.navigate(ItemRoute(itemBot, number)) },
                 openItems = { nav.navigate(ItemsRoute) },
                 // No readable main-bot chat: the bot list takes this entry's place and shows the saved-settings notice.
@@ -287,6 +296,7 @@ private fun RemoteApp(
                     { showSuccess = false },
                     refreshCounts,
                     { entry.savedStateHandle[RefreshCounts] = false },
+                    if (nav.previousBackStackEntry != null) back else null,
                     openSettings,
                     { nav.navigate(ChatsRoute(it)) },
                     { nav.navigate(ItemsRoute) },
@@ -324,7 +334,7 @@ private fun RemoteApp(
                     api, meta, bot, back, openSettings, refreshChats,
                     { entry.savedStateHandle[RefreshChats] = false },
                     { nav.navigate(NewChatRoute(bot, shareId)) },
-                    { openConversation(bot, it.id, it.displayTitle) },
+                    { if (!showInMain(bot, shareId, it.id)) openConversation(bot, it.id, it.displayTitle) },
                 )
             }
         }
@@ -404,6 +414,7 @@ private fun RemoteApp(
                 sender.resultShown()
                 chatsEntry.savedStateHandle[RefreshChats] = true
                 if (nav.currentBackStackEntry == newChatEntry) {
+                    if (showInMain(bot, shareId, result)) return@LaunchedEffect
                     nav.navigate(ConversationRoute(bot, result, bot)) {
                         popUpTo<NewChatRoute> { inclusive = true }
                     }

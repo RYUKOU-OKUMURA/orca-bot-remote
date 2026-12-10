@@ -39,4 +39,11 @@ class MainStartTest {
         assertEquals("kept", resolveMainChatId("kept") { error("not asked") })
         assertEquals(null, resolveMainChatId(null) { error("offline") })
     }
+
+    @Test fun mainChatPickedFromTheListIsShownOnMain() {
+        assertEquals(true, picksInMain(MainBotName, "", mainInStack = true))
+        assertEquals(false, picksInMain(MainBotName, "", mainInStack = false))
+        assertEquals(false, picksInMain("整体院Bot", "", mainInStack = true))
+        assertEquals(false, picksInMain(MainBotName, "share", mainInStack = true))
+    }
 }

@@ -238,3 +238,7 @@ internal fun chatOpenAction(bot: String, chatId: String, mainChatId: String?, ma
 /** The chat the main screen shows: the one it already chose, else the one it is about to choose from the server's list. */
 internal suspend fun resolveMainChatId(chosen: String?, fetch: suspend () -> List<Chat>): String? =
     chosen ?: runCatching { explainChat(fetch())?.id }.getOrNull()
+
+/** A main-bot chat picked from the chat list is shown on the main screen below it, except while sharing or adding a task. */
+internal fun picksInMain(bot: String, shareId: String, mainInStack: Boolean): Boolean =
+    mainInStack && bot == MainBotName && shareId.isBlank()
