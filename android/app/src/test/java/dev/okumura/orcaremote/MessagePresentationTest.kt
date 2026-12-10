@@ -142,4 +142,46 @@ class MessagePresentationTest {
             presentMessage("assistant", text, hasImages = true),
         )
     }
+
+    // Shapes taken from the main bot's real history (0.2.238 screenshot).
+    private val itemsMail = "──── From: ORCA:ITEMS (orca:items) (status) ────\n" +
+        "Subject: Another agent linked to it (item 119 \"クォータ表示\")\n" +
+        "Another agent changed item 119.\n────────────────────────────────────────\n\n" +
+        "[Orca: if this needs an answer, give it on the item with `orca bot item comment <n> --text '...'`.]"
+
+    @Test
+    fun mailWithTrailingOrcaNoteStaysOneMailWithNoteInside() {
+        val p = presentMessage("user", itemsMail)
+        assertEquals(MessageKind.MAIL, p.kind)
+        assertEquals("Another agent linked to it (item 119 \"クォータ表示\")", p.subject)
+        assert(p.body.contains("[Orca: if this needs an answer"))
+    }
+
+    @Test
+    fun standaloneOrcaNoteIsNote() {
+        val text = "[Orca: if this needs an answer, give it on the item.]\n"
+        assertEquals(MessageKind.NOTE, presentMessage("user", text).kind)
+    }
+
+    @Test
+    fun ownerMessageMentioningOrcaNoteStaysOwner() {
+        for (text in listOf("これ見て [Orca: 内部メモ] って出てる", "[Orca: 内部メモ]\nこの表示を消したい", "ほら\n[Orca: x]")) {
+            assertEquals(MessageKind.OWNER, presentMessage("user", text).kind)
+        }
+    }
+
+    @Test
+    fun botReplyAndOwnerTextAreNotFolded() {
+        assertEquals(MessageKind.OTHER, presentMessage("assistant", "BOSS、開発担当に渡しました。").kind)
+        assertEquals(MessageKind.OWNER, presentMessage("user", "このまま配信していいよ").kind)
+        assertEquals(MessageKind.OTHER, presentMessage("assistant", "[Orca: x]").kind)
+    }
+
+    @Test
+    fun onlyBotNoReplyIsSilent() {
+        assert(isSilentReply("assistant", "NO_REPLY"))
+        assert(isSilentReply("assistant", " NO_REPLY\n"))
+        assert(!isSilentReply("user", "NO_REPLY"))
+        assert(!isSilentReply("assistant", "NO_REPLY ではなく返事です"))
+    }
 }

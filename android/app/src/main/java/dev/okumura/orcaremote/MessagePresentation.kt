@@ -1,6 +1,6 @@
 package dev.okumura.orcaremote
 
-internal enum class MessageKind { OWNER, MAIL, OTHER }
+internal enum class MessageKind { OWNER, MAIL, NOTE, OTHER }
 
 internal data class MessagePresentation(
     val kind: MessageKind,
@@ -23,7 +23,15 @@ internal fun presentMessage(role: String, text: String, hasImages: Boolean = fal
     return message.copy(body = body.trim('\n', '\r'))
 }
 
+// The transcript carries only role and text, so mail and Orca notes are recognised by their fixed shapes.
+// A user message is a note only when the whole text is one "[Orca: …]" line; anything else stays the owner's.
+private val orcaNote = Regex("^\\[Orca:[^\\r\\n]*]$")
+
+/** The bot's "nothing to say" answer is not worth a row. */
+internal fun isSilentReply(role: String, text: String) = role == "assistant" && text.trim() == "NO_REPLY"
+
 private fun presentText(role: String, text: String): MessagePresentation {
+    if (role == "user" && orcaNote.matches(text.trim())) return MessagePresentation(MessageKind.NOTE, "内部メモ", text.trim())
     if (role != "user") {
         return MessagePresentation(MessageKind.OTHER, if (role == "assistant") "Bot" else role, text)
     }

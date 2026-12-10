@@ -741,7 +741,10 @@ internal fun ConversationScreen(
                             PendingBubble(message, PendingState.SENT,
                                 if (model.error != null) "会話の更新に失敗" else null)
                         }
-                        items(result.entries.asReversed()) { entry ->
+                        // ponytail: keyed by position so a fold stays open as newer entries arrive; the key shifts only if the read window slides.
+                        items(result.entries.withIndex().filterNot { (_, entry) ->
+                            entry is Entry.Message && isSilentReply(entry.role, entry.text)
+                        }.reversed(), key = { it.index }) { (_, entry) ->
                             when (entry) {
                                 is Entry.Message -> MessageBubble(entry, fetchImage, openImage)
                                 is Entry.Tool -> Row(
@@ -843,9 +846,23 @@ private fun PendingBubble(message: PendingMessage, state: PendingState, reason: 
 @Composable
 private fun MessageBubble(message: Entry.Message, fetchImage: ImageFetcher, openImage: (ChatImageRef) -> Unit) {
     val presentation = remember(message) { presentMessage(message.role, message.text, message.images.isNotEmpty()) }
+    if (presentation.kind == MessageKind.MAIL || presentation.kind == MessageKind.NOTE) {
+        FoldedMessage(presentation)
+        return
+    }
     MessageBubble(presentation, images = if (message.images.isEmpty()) null else {
         { ChatImages(message.images, fetchImage, openImage) }
     })
+}
+
+/** Mail between bots and Orca's own notes: one line until tapped. */
+@Composable
+private fun FoldedMessage(presentation: MessagePresentation) {
+    var open by remember { mutableStateOf(false) }
+    Column {
+        FoldHeader(listOfNotNull(presentation.heading, presentation.subject).joinToString(" · "), null, open) { open = !open }
+        if (open) MarkdownText(presentation.body)
+    }
 }
 
 private fun conversationSendError(error: ApiError) = when (error) {
@@ -869,7 +886,7 @@ private fun MessageBubble(
             shape = MaterialTheme.shapes.large,
             color = when (presentation.kind) {
                 MessageKind.OWNER -> colors.surfaceContainer
-                MessageKind.MAIL -> colors.surface
+                MessageKind.MAIL, MessageKind.NOTE -> colors.surface
                 MessageKind.OTHER -> Color.Transparent
             },
             contentColor = colors.onSurface,
