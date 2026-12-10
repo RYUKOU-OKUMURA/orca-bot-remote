@@ -187,10 +187,12 @@ internal fun OptionDescriptor.switchTarget(value: String?): String? = value?.tak
 
 /** Model and effort chips of an open chat; a pick that is already current sends nothing. */
 @Composable
-internal fun ChatOptionChips(options: ChatOptions?, enabled: Boolean, switch: (name: String, value: String) -> Unit) {
+internal fun ChatOptionChips(
+    options: ChatOptions?, modifier: Modifier, enabled: Boolean, switch: (name: String, value: String) -> Unit,
+) {
     val menus = options.chipMenus()
     if (menus.isEmpty()) return
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), itemVerticalAlignment = Alignment.CenterVertically) {
+    FlowRow(modifier, horizontalArrangement = Arrangement.spacedBy(8.dp), itemVerticalAlignment = Alignment.CenterVertically) {
         menus.forEach { (name, option) ->
             ChoiceMenu(
                 option.labelOf(fallback = if (name == "model") "モデル" else "推論"),

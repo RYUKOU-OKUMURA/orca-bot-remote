@@ -77,6 +77,7 @@ ITEM = {
     "status": "needs_you",
     "chatId": REVIEW_ID,
 }
+ITEM2 = {"bot": BOT, "number": 8, "title": "投稿の仕上げ", "status": "needs_you", "chatId": HOME_ID}
 MESSAGES = {
     HOME_ID: (
         "working",
@@ -234,7 +235,13 @@ def board_snapshot():
     tasks = [dict(ITEM, avatar="mascot:A1", lastActivityAt=START_MS - 60_000),
              dict(bot=BOT, avatar="mascot:A1", number=8, title="下書きを作成", status="in_progress", chatId=HOME_ID),
              dict(bot=BOT, avatar="mascot:A1", number=9, title="来週の予定を確認", status="planned", chatId=None)]
-    return {"updatedAt": int(time.time() * 1000), "bots": bots, "sessions": sessions, "tasks": tasks}
+    row = lambda n, t, r=None, ago=0: {"bot": BOT, "avatar": "mascot:A1", "number": n, "title": t, "result": r,
+                                       "closedAt": int(time.time() * 1000) - ago}
+    activity = {"waiting": {"count": 2, "rows": [row(7, "週末のお知らせの公開時間"), row(8, "投稿の仕上げ")]},
+                "working": {"count": 1, "rows": [row(9, "来週の予定を確認")]},
+                "done": {"count": 2, "rows": [row(3, "下書きを作成", "2案を用意しました", 3_600_000),
+                                              row(2, "メールの整理", "急ぎはありません", 7_200_000)]}}
+    return {"updatedAt": int(time.time() * 1000), "bots": bots, "sessions": sessions, "tasks": tasks, "activity": activity}
 
 
 def chat_options(chat_id):
@@ -393,7 +400,7 @@ class MockHandler(BaseHTTPRequestHandler):
                     return
                 case ["api", "items"]:
                     data = {"items": (
-                        [{**ITEM, "lastActivityAt": START_MS - 60_000}]
+                        [{**ITEM, "lastActivityAt": START_MS - 60_000}, {**ITEM2, "lastActivityAt": START_MS - 120_000}]
                         if ITEM["status"] == "needs_you" else []
                     )}
                 case ["api", "items", name, "7"] if name == BOT:
@@ -402,8 +409,19 @@ class MockHandler(BaseHTTPRequestHandler):
                         "question": {
                             "text": "週末のお知らせは下書きができています。いつ公開しますか？",
                             "options": ["今日の18:00に公開する", "明日の9:00に公開する"],
+                            "reason": "夕方は来院前の方に見てもらいやすく、朝は通勤時間に読まれやすい傾向があります。",
+                            "questions": [{"prompt": "いつ公開しますか？", "recommended": 0, "options": [
+                                {"label": "今日の18:00に公開する", "detail": "仕事帰りの時間帯に届きます"},
+                                {"label": "明日の9:00に公開する", "detail": "開店前の時間帯に届きます"}]}],
                         } if ITEM["status"] == "needs_you" else None,
                     }
+                case ["api", "items", name, "8"] if name == BOT:
+                    data = {**ITEM2, "question": {
+                        "text": "投稿の仕上げ", "options": [], "reason": "公開前に2点だけ決めてください。",
+                        "questions": [
+                            {"prompt": "いつ公開しますか？", "recommended": 0, "options": [
+                                {"label": "今日の18:00", "detail": "仕事帰りに届く"}, {"label": "明日の9:00", "detail": "開店前に届く"}]},
+                            {"prompt": "写真は付けますか？", "options": [{"label": "付ける"}, {"label": "付けない"}]}]}}
                 case ["api", "summary"]:
                     data = {"summary": SUMMARY}
                 case ["api", "items", _, _, "answer"]:

@@ -97,8 +97,9 @@ internal fun SettingsScreen(
     Page("設定", back = back) { modifier ->
         Column(
             modifier.imePadding().verticalScroll(rememberScrollState()).padding(OrcaInset),
-            verticalArrangement = Arrangement.spacedBy(OrcaInset),
+            verticalArrangement = Arrangement.spacedBy(OrcaSection),
         ) {
+          Column(verticalArrangement = Arrangement.spacedBy(OrcaInset)) {
             Text("Mac mini への接続", style = MaterialTheme.typography.headlineSmall)
             Text("Tailscale をオンにして、Mac mini のアドレスとトークンを入力してください。")
             OutlinedTextField(
@@ -119,8 +120,7 @@ internal fun SettingsScreen(
                 textObfuscationMode = TextObfuscationMode.Hidden,
                 enabled = !model.checking,
             )
-            Button(
-                shape = MaterialTheme.shapes.medium,
+            OrcaButton(
                 onClick = checkConnection,
                 enabled = !model.checking && model.url.isNotBlank() && model.token.text.isNotBlank(),
                 modifier = Modifier.fillMaxWidth(),
@@ -129,6 +129,8 @@ internal fun SettingsScreen(
             }
             if (model.checking) LinearProgressIndicator(Modifier.fillMaxWidth())
             model.errorText?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+          }
+          Column(verticalArrangement = Arrangement.spacedBy(OrcaInset)) {
             Row(
                 modifier = Modifier.fillMaxWidth()
                     .toggleable(notificationsEnabled, role = Role.Switch, onValueChange = onNotificationsChanged),
@@ -146,6 +148,8 @@ internal fun SettingsScreen(
             }) {
                 Text("通知を許可する")
             }
+          }
+          Column(verticalArrangement = Arrangement.spacedBy(OrcaInset)) {
             Text("通知の詳細", style = MaterialTheme.typography.headlineSmall)
             NotificationToggle("おやすみ時間", details.quietHours) { onDetailsChanged(details.copy(quietHours = it)) }
             if (details.quietHours) {
@@ -161,6 +165,7 @@ internal fun SettingsScreen(
                 onDetailsChanged(details.copy(realtime = it))
             }
             Text("オフにすると約15分ごとの確認になります。")
+          }
             AppUpdateSection(connection)
         }
     }

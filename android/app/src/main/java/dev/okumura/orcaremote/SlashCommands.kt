@@ -63,6 +63,7 @@ internal fun ColumnScope.ConversationInput(
     sender: SendModel<String>,
     catalog: ChatCommands?,
     busy: Boolean = false,
+    chips: @Composable RowScope.(Modifier) -> Unit = {},
     run: (CommandInput, Boolean) -> Unit,
 ) {
     val focus = LocalFocusManager.current
@@ -163,9 +164,8 @@ internal fun ColumnScope.ConversationInput(
             }
         }
     }
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        AttachmentPicker(chat, enabled)
-        VoiceInput(sender, enabled)
+    // The field gets the full width; attach, voice and the model chips share the row below it.
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Bottom) {
         DraftField(sender, "メッセージ", Modifier.weight(1f))
         SendButton(sender, Modifier.widthIn(min = 72.dp), enabled = enabled, onClick = {
             val text = sender.draft
@@ -176,5 +176,10 @@ internal fun ColumnScope.ConversationInput(
                 guarded { sender.submit(text, it, showPending = !isTextCommand) }
             } else select(command)
         })
+    }
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        AttachmentPicker(chat, enabled)
+        VoiceInput(sender, enabled)
+        chips(Modifier.weight(1f).padding(start = 4.dp))
     }
 }
