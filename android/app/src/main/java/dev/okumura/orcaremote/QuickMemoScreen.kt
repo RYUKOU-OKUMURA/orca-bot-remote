@@ -13,7 +13,7 @@ import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.viewmodel.compose.viewModel
 
 internal fun memoBot(bots: List<Bot>, previous: String?) =
-    bots.firstOrNull { it.name == previous } ?: bots.firstOrNull { it.name == "メインBot" } ?: bots.firstOrNull()
+    bots.firstOrNull { it.name == previous } ?: bots.firstOrNull { it.name == MainBotName } ?: bots.firstOrNull()
 
 internal enum class MemoMode(val label: String, val limits: AttachmentLimits) {
     Task("タスクリスト", AttachmentLimits.NewChat),

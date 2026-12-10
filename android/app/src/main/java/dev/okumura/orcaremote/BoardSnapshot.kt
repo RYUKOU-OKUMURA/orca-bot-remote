@@ -13,6 +13,7 @@ internal data class BoardSnapshot(
     val bots: List<Bot> = emptyList(),
     val sessions: List<BoardSession> = emptyList(),
     val tasks: List<BoardTask> = emptyList(),
+    val done: List<BoardDone> = emptyList(),
     // null: the server could not read tasks.json.
     val memoTasks: List<MemoTask>? = emptyList(),
 )
@@ -27,6 +28,14 @@ internal data class BoardSession(
 @Serializable
 internal data class BoardTask(
     val bot: String, val avatar: String? = null, val number: Long = 0, val title: String = "", val status: String = "",
+    val chatId: String? = null, val result: String? = null,
+)
+
+/** An item closed within the last 48 hours; [closedAt] is epoch milliseconds. */
+@Serializable
+internal data class BoardDone(
+    val bot: String, val avatar: String? = null, val number: Long = 0, val title: String = "",
+    val chatId: String? = null, val closedAt: Long = 0, val result: String? = null,
 )
 
 private fun segment(value: String) = URLEncoder.encode(value, "UTF-8").replace("+", "%20")
@@ -78,7 +87,7 @@ private fun BoardSession.label() = title.ifBlank { if (kind == "worker") "作業
 internal fun BoardSnapshot.progressRows(): List<TaskRow> = sessions.map {
     TaskRow(null, it.label(), "${if (it.kind == "worker") "作業中" else "応答中"} · ${it.bot}", false, it.bot, it.avatar, sessionLink(it))
 } + tasks.map {
-    val status = when (it.status) { "needs_you" -> "判断待ち"; "in_progress" -> "進行中"; "planned" -> "予定"; else -> it.status.ifBlank { "未設定" } }
+    val status = when (it.status) { "needs_you" -> "判断待ち"; "in_progress" -> "進行中"; "waiting" -> "待機中"; "planned" -> "予定"; else -> it.status.ifBlank { "未設定" } }
     TaskRow(null, it.title.ifBlank { "#${it.number}" }, "$status · ${it.bot}", it.status == "needs_you", it.bot, it.avatar, boardTaskLink(it))
 }
 

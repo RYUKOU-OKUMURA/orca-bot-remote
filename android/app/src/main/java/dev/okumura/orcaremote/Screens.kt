@@ -550,6 +550,9 @@ internal fun ConversationScreen(
     destination: androidx.lifecycle.SavedStateHandle,
     back: () -> Unit,
     settings: () -> Unit,
+    openItem: (String, Long) -> Unit = { _, _ -> },
+    openChat: (String, String) -> Unit = { _, _ -> },
+    openChats: (String) -> Unit = {},
 ) {
     val resolver = LocalContext.current.applicationContext.contentResolver
     val sender: SendModel<String> = viewModel {
@@ -573,6 +576,8 @@ internal fun ConversationScreen(
             meta.markRead(bot, chatId, snapshot.requestedAt)
         }
     }
+    val strip = if (bot == MainBotName) liveScreenModel(api, ScreenUpdates.BOARD, "activity strip") { api.board() } else null
+    val today = rememberToday()
     val commands: ScreenModel<ChatCommands> = viewModel(key = "commands") { ScreenModel { api.commands(bot, chatId) } }
     val ready = model.data != null
     LaunchedEffect(ready) { if (ready) commands.refresh() }
@@ -627,6 +632,7 @@ internal fun ConversationScreen(
         }, enabled = !model.loading) { Text("更新") }
     }) { modifier ->
         Column(modifier.imePadding()) {
+            strip?.data?.let { ActivityStrip(it, today, openItem, openChat, openChats) }
             DataContent(Modifier.weight(1f).fillMaxWidth(), model, settings, keepDataOnError = true) { (result, _) ->
                 if (result.entries.isEmpty() && sender.sentMessages.isEmpty() && pending == null) {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {

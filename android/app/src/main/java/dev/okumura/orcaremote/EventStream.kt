@@ -62,7 +62,7 @@ internal fun ChangeEvent.syncTarget(): SyncTarget? = when {
 }
 
 internal enum class ScreenUpdates {
-    BOTS, CHATS, ITEMS, SUMMARY, TASKS;
+    BOTS, CHATS, ITEMS, SUMMARY, TASKS, BOARD;
 
     fun affected(change: ChangeEvent): Boolean = when (this) {
         BOTS -> change.bots || change.items
@@ -70,6 +70,7 @@ internal enum class ScreenUpdates {
         ITEMS -> change.items
         SUMMARY -> change.summary
         TASKS -> change.memoTasks
+        BOARD -> change.board || change.bots
     }
 }
 
