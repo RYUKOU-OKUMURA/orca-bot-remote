@@ -743,7 +743,10 @@ internal fun ConversationScreen(
                             PendingBubble(message, PendingState.SENT,
                                 if (model.error != null) "会話の更新に失敗" else null)
                         }
-                        items(result.entries.asReversed()) { entry ->
+                        val keys = entryKeys(result.entries)
+                        items(result.entries.withIndex().filterNot { (_, entry) ->
+                            entry is Entry.Message && isSilentReply(entry.role, entry.text)
+                        }.reversed(), key = { keys[it.index] }) { (_, entry) ->
                             when (entry) {
                                 is Entry.Message -> MessageBubble(entry, fetchImage, openImage)
                                 is Entry.Tool -> Row(
@@ -844,10 +847,29 @@ private fun PendingBubble(message: PendingMessage, state: PendingState, reason: 
 
 @Composable
 private fun MessageBubble(message: Entry.Message, fetchImage: ImageFetcher, openImage: (ChatImageRef) -> Unit) {
-    val presentation = remember(message) { presentMessage(message.role, message.text, message.images.isNotEmpty()) }
+    val presentation = remember(message) { presentMessage(message.role, message.text, message.images.isNotEmpty(), message.typed) }
+    if (presentation.kind == MessageKind.MAIL || presentation.kind == MessageKind.NOTE) {
+        FoldedMessage(presentation)
+        return
+    }
     MessageBubble(presentation, images = if (message.images.isEmpty()) null else {
         { ChatImages(message.images, fetchImage, openImage) }
     })
+}
+
+/** Mail between bots and Orca's own notes: one line until tapped. */
+@Composable
+private fun FoldedMessage(presentation: MessagePresentation) {
+    var open by remember { mutableStateOf(false) }
+    Column {
+        // Closed: one ellipsized line. Open: the full subject, then the body.
+        FoldHeader(if (open) presentation.heading else listOfNotNull(presentation.heading, presentation.subject).joinToString(" · "),
+            null, open) { open = !open }
+        if (open) {
+            presentation.subject?.let { SelectionContainer { Text(it, Modifier.padding(horizontal = 8.dp), style = MaterialTheme.typography.titleSmall) } }
+            MarkdownText(presentation.body)
+        }
+    }
 }
 
 private fun conversationSendError(error: ApiError) = when (error) {
@@ -871,7 +893,7 @@ private fun MessageBubble(
             shape = MaterialTheme.shapes.large,
             color = when (presentation.kind) {
                 MessageKind.OWNER -> colors.surfaceContainer
-                MessageKind.MAIL -> colors.surface
+                MessageKind.MAIL, MessageKind.NOTE -> colors.surface
                 MessageKind.OTHER -> Color.Transparent
             },
             contentColor = colors.onSurface,

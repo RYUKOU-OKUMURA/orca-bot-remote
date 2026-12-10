@@ -102,7 +102,7 @@ type Worktree = {
 type WorkLabel = { title: string; tool: string | null };
 // home: the bot home worktree, whose tab strip holds the bot's chats on the PC.
 type ActiveWork = { chats: Map<string, WorkLabel>; workers: WorkLabel[]; home?: string };
-type Message = { kind: 'message'; role: string; text: string; images?: ChatImage[] };
+type Message = { kind: 'message'; role: string; text: string; images?: ChatImage[]; id?: string; typed?: boolean };
 type Entry = Message | { kind: 'tool'; name: string; state?: string | null };
 type Item = {
   uid: string; number: number; title: string; status: string; owner: { botId: string };
@@ -616,9 +616,8 @@ export function createOrca(orcaBin: string, summaryId: string | undefined, signa
         if (workers.length === 10) break;
       }
       const messages = entries.filter(entry => entry.kind === 'message');
-      const firstMarker = messages.findIndex(entry => entry.text.includes('[image]'));
-      const structured = firstMarker < 0 ? [] :
-        await history(chatId, messages.length - firstMarker, signal).catch(() => []);
+      // The structured history carries what the text does not: image refs, a stable item id and typedBy (typed by the owner).
+      const structured = messages.length === 0 ? [] : await history(chatId, messages.length, signal).catch(() => []);
       const overlap = Math.min(messages.length, structured.length);
       const suffix = structured.slice(structured.length - overlap);
       const offset = messages.length - overlap;
@@ -635,7 +634,8 @@ export function createOrca(orcaBin: string, summaryId: string | undefined, signa
       for (const entry of entries) {
         if (entry.kind === 'tool') result.push({ kind: entry.kind, name: entry.name, state: entry.state ?? null });
         if (entry.kind !== 'message') continue;
-        const refs = matched ? suffix[index - offset]?.refs ?? [] : [];
+        const known = matched ? suffix[index - offset] : undefined;
+        const refs = known?.refs ?? [];
         index++;
         let found: ChatImage[] = [];
         if (!imageBudget.aborted) {
@@ -648,7 +648,9 @@ export function createOrca(orcaBin: string, summaryId: string | undefined, signa
         }
         result.push({
           kind: entry.kind, role: entry.role, text: entry.text,
-          ...(found.length ? { images: found } : {})
+          ...(found.length ? { images: found } : {}),
+          ...(matched && known?.id ? { id: known.id } : {}),
+          ...(matched && known?.typed ? { typed: true } : {})
         });
       }
       return { state: state ?? null, activeWorkers: workers, entries: result };

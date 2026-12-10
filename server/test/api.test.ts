@@ -352,6 +352,34 @@ fi
   return { png, path, bin, text, entries };
 }
 
+test('履歴の項目IDと本人入力の印は、本文が一致した発言にだけ付いて返る', async t => {
+  const { bin } = imageHistoryFixture(t, path => [
+    { kind: 'message', role: 'user', text: '[Orca: この文言が見えている]' },
+    { kind: 'message', role: 'user', text: '──── From: A (status) ────\nSubject: s\n本文' },
+    { kind: 'message', role: 'assistant', text: `返事 ${path}` }
+  ]);
+  const base = (history: () => Promise<{ role: string; text: string; refs: never[]; id?: string; typed?: boolean }[]>) =>
+    listenApi(t, undefined, bin, undefined, { ...fakeWrite([]), history });
+  const headers = { Authorization: `Bearer ${token}` };
+  const matching = await base(async () => [
+    { role: 'user', text: '[Orca: この文言が見えている]', refs: [], id: 'orca:1', typed: true },
+    { role: 'user', text: '──── From: A (status) ────\nSubject: s\n本文', refs: [], id: 'orca:2' },
+    { role: 'assistant', text: 'ずれた', refs: [], id: 'claude:3' }
+  ]);
+  const url = (server: typeof matching) => `http://127.0.0.1:${(server.address() as AddressInfo).port}${messages}`;
+  // The assistant text differs, so the whole read is treated as unmatched and carries no id or mark.
+  let { entries } = await (await fetch(url(matching), { headers })).json();
+  assert.deepEqual(entries.map((e: { id?: string; typed?: boolean }) => [e.id, e.typed]), [[undefined, undefined], [undefined, undefined], [undefined, undefined]]);
+  const text = entries[2].text;
+  const aligned = await base(async () => [
+    { role: 'user', text: '[Orca: この文言が見えている]', refs: [], id: 'orca:1', typed: true },
+    { role: 'user', text: '──── From: A (status) ────\nSubject: s\n本文', refs: [], id: 'orca:2' },
+    { role: 'assistant', text, refs: [], id: 'claude:3' }
+  ]);
+  ({ entries } = await (await fetch(url(aligned), { headers })).json());
+  assert.deepEqual(entries.map((e: { id?: string; typed?: boolean }) => [e.id, e.typed]), [['orca:1', true], ['orca:2', undefined], ['claude:3', undefined]]);
+});
+
 test('画像の取得は認証と Bot・チャットの一致を要求し、配信直前にファイルを再検査する', async t => {
   const { png, path, bin, text } = imageHistoryFixture(t);
   const server = await listenApi(t, undefined, bin, undefined, {

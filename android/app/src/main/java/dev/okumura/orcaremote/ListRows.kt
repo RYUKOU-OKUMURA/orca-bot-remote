@@ -147,7 +147,10 @@ internal fun FoldHeader(
     verticalAlignment = Alignment.CenterVertically,
 ) {
     val color = MaterialTheme.colorScheme.onSurfaceVariant
-    Text(label + (count?.let { " (${it}件)" } ?: ""), style = MaterialTheme.typography.labelLarge, color = color)
+    Text(
+        label + (count?.let { " (${it}件)" } ?: ""), Modifier.weight(1f, fill = false),
+        style = MaterialTheme.typography.labelLarge, color = color, maxLines = 1, overflow = TextOverflow.Ellipsis,
+    )
     OrcaIcon(if (expanded) R.drawable.ic_expanded else R.drawable.ic_chevron, modifier = Modifier.size(18.dp), tint = color)
 }
 

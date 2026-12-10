@@ -32,16 +32,16 @@ export type OrcaWrite = {
   tabs: (worktrees: string[], signal: AbortSignal) => Promise<Map<string, string[]>>;
 };
 
-type HistoryMessage = { role: string; text: string; refs: ImageRef[] };
+type HistoryMessage = { role: string; text: string; refs: ImageRef[]; id?: string; typed?: boolean };
 type HistoryCursor = { epoch: string; sequence: number };
 type HistoryItem = {
-  agentId?: string;
-  body?: { kind: string; role?: string; text?: string; contextClear?: object; blocks?: {
+  agentId?: string; itemId?: string;
+  body?: { kind: string; role?: string; text?: string; typedBy?: unknown; contextClear?: object; blocks?: {
     type: string; text?: string; path?: string; alt?: string;
   }[] };
 };
 
-function historyMessage({ agentId, body }: HistoryItem): HistoryMessage | null {
+function historyMessage({ agentId, itemId, body }: HistoryItem): HistoryMessage | null {
   if (agentId != null || !body) return null;
   if (body.kind === 'status' && body.contextClear && typeof body.text === 'string') {
     return { role: 'system', text: body.text, refs: [] };
@@ -61,7 +61,8 @@ function historyMessage({ agentId, body }: HistoryItem): HistoryMessage | null {
     }
   }
   const text = parts.join('\n').trim();
-  return text ? { role: body.role, text, refs } : null;
+  // typedBy marks what the owner typed (as opposed to mail and notes Orca injects).
+  return text ? { role: body.role, text, refs, ...(typeof itemId === 'string' ? { id: itemId } : {}), ...(body.typedBy != null ? { typed: true } : {}) } : null;
 }
 
 export class OrcaWriteError extends Error {
