@@ -170,8 +170,8 @@ internal fun SharedPreferences.savedConnection(): Connection? =
 @Serializable private object SettingsRoute
 @Serializable private data class MainRoute(val connectionVerified: Boolean = false)
 @Serializable private data class HomeRoute(val connectionVerified: Boolean = false)
-@Serializable private data class ChatsRoute(val bot: String, val shareId: String = "")
-@Serializable private data class NewChatRoute(val bot: String, val shareId: String = "")
+@Serializable private data class ChatsRoute(val bot: String, val shareId: String = "", val pick: Boolean = false)
+@Serializable private data class NewChatRoute(val bot: String, val shareId: String = "", val pick: Boolean = false)
 @Serializable private data class ConversationRoute(val bot: String, val chatId: String, val title: String)
 @Serializable private object ItemsRoute
 @Serializable private data class ItemRoute(val bot: String, val number: Long)
@@ -240,9 +240,9 @@ private fun RemoteApp(
     }
 
     // The main screen shows whichever of the main bot's chats is picked in the chat list, so picking one goes back to it.
-    val showInMain = { bot: String, shareId: String, chatId: String ->
+    val showInMain = { bot: String, pick: Boolean, chatId: String ->
         val main = runCatching { nav.getBackStackEntry<MainRoute>() }.getOrNull()
-        val show = picksInMain(bot, shareId, main != null)
+        val show = picksInMain(bot, pick, main != null)
         if (show) main?.savedStateHandle?.set(MainChatKey, chatId)
         show && nav.popBackStack<MainRoute>(inclusive = false)
     }
@@ -270,7 +270,7 @@ private fun RemoteApp(
             if (api != null) MainScreen(
                 api, meta, entry.savedStateHandle, currentEntry == entry, openSettings,
                 openBots = { nav.navigate(HomeRoute()) { launchSingleTop = true } },
-                openChats = { nav.navigate(ChatsRoute(MainBotName)) { launchSingleTop = true } },
+                openChats = { nav.navigate(ChatsRoute(MainBotName, pick = true)) { launchSingleTop = true } },
                 openItem = { itemBot, number -> nav.navigate(ItemRoute(itemBot, number)) },
                 openItems = { nav.navigate(ItemsRoute) },
                 // No readable main-bot chat: the bot list takes this entry's place and shows the saved-settings notice.
@@ -327,20 +327,20 @@ private fun RemoteApp(
             }
         }
         composable<ChatsRoute> { entry ->
-            val (bot, shareId) = entry.toRoute<ChatsRoute>()
+            val (bot, shareId, pick) = entry.toRoute<ChatsRoute>()
             val refreshChats by entry.savedStateHandle.getStateFlow(RefreshChats, false).collectAsState()
             if (api != null) {
                 ChatsScreen(
                     api, meta, bot, back, openSettings, refreshChats,
                     { entry.savedStateHandle[RefreshChats] = false },
-                    { nav.navigate(NewChatRoute(bot, shareId)) },
-                    { if (!showInMain(bot, shareId, it.id)) openConversation(bot, it.id, it.displayTitle) },
+                    { nav.navigate(NewChatRoute(bot, shareId, pick)) },
+                    { if (!showInMain(bot, pick, it.id)) openConversation(bot, it.id, it.displayTitle) },
                 )
             }
         }
         composable<NewChatRoute> { entry ->
-            val (bot, shareId) = entry.toRoute<NewChatRoute>()
-            val chatsEntry = remember(entry) { nav.getBackStackEntry(ChatsRoute(bot, shareId)) }
+            val (bot, shareId, pick) = entry.toRoute<NewChatRoute>()
+            val chatsEntry = remember(entry) { nav.getBackStackEntry(ChatsRoute(bot, shareId, pick)) }
             if (api != null) {
                 val sender = newChatSender(chatsEntry, api, bot, meta)
                 ApplySharedDraft(entry.savedStateHandle, sender)
@@ -405,8 +405,8 @@ private fun RemoteApp(
     // Consume chat results even while a notification covers the form.
     val newChatEntry = remember(currentEntry) { runCatching { nav.getBackStackEntry<NewChatRoute>() }.getOrNull() }
     if (api != null && newChatEntry != null) {
-        val (bot, shareId) = newChatEntry.toRoute<NewChatRoute>()
-        val chatsEntry = remember(newChatEntry) { nav.getBackStackEntry(ChatsRoute(bot, shareId)) }
+        val (bot, shareId, pick) = newChatEntry.toRoute<NewChatRoute>()
+        val chatsEntry = remember(newChatEntry) { nav.getBackStackEntry(ChatsRoute(bot, shareId, pick)) }
         val sender = newChatSender(chatsEntry, api, bot, meta)
         val result = sender.result
         LaunchedEffect(newChatEntry, result) {
@@ -414,7 +414,7 @@ private fun RemoteApp(
                 sender.resultShown()
                 chatsEntry.savedStateHandle[RefreshChats] = true
                 if (nav.currentBackStackEntry == newChatEntry) {
-                    if (showInMain(bot, shareId, result)) return@LaunchedEffect
+                    if (showInMain(bot, pick, result)) return@LaunchedEffect
                     nav.navigate(ConversationRoute(bot, result, bot)) {
                         popUpTo<NewChatRoute> { inclusive = true }
                     }

@@ -40,10 +40,19 @@ class MainStartTest {
         assertEquals(null, resolveMainChatId(null) { error("offline") })
     }
 
-    @Test fun mainChatPickedFromTheListIsShownOnMain() {
-        assertEquals(true, picksInMain(MainBotName, "", mainInStack = true))
-        assertEquals(false, picksInMain(MainBotName, "", mainInStack = false))
-        assertEquals(false, picksInMain("整体院Bot", "", mainInStack = true))
-        assertEquals(false, picksInMain(MainBotName, "share", mainInStack = true))
+    @Test fun mainChatPickedFromTheTitleListIsShownOnMain() {
+        assertEquals(true, picksInMain(MainBotName, pick = true, mainInStack = true))
+        assertEquals(false, picksInMain(MainBotName, pick = true, mainInStack = false))
+        assertEquals(false, picksInMain("整体院Bot", pick = true, mainInStack = true))
+        // Board tiles, sharing and tasks open the list without the flag and keep their own back order.
+        assertEquals(false, picksInMain(MainBotName, pick = false, mainInStack = true))
+    }
+
+    @Test fun missingHistoryMovesToAnotherChatOrEmptyButNeverLeaves() {
+        val list = listOf(chat("a", false), chat("h", true))
+        assertEquals(MainChatMove.Switch("h"), mainChatAfterMissing("a", list))
+        assertEquals(MainChatMove.Stay, mainChatAfterMissing("h", list))
+        assertEquals(MainChatMove.Empty, mainChatAfterMissing("h", emptyList()))
+        assertEquals(MainChatMove.Stay, mainChatAfterMissing("h", null))
     }
 }
