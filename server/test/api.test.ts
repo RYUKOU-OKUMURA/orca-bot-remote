@@ -700,7 +700,7 @@ test('秘書ボードの1列は30件の上限より前で数え、各グルー�
   assert.equal(activity.waiting.count, 36); // the main bot's own waiting item is counted too
   assert.equal(activity.waiting.rows.length, 10);
   assert.equal(activity.working.count, 3); // the main bot's own in-progress item is counted too
-  assert.deepEqual(activity.working.rows.filter(row => row.number > 80).map(row => [row.number, row.result]), [[91, '返事待ち'], [90, null]]);
+  assert.deepEqual(activity.working.rows.filter(row => row.number > 80).map(row => [row.number, row.result]), [[90, null], [91, '返事待ち']]);
 });
 
 test('完了一覧の取得に失敗しても秘書ボードは返り、完了は取得不能(null)になる', async t => {

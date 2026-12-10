@@ -508,15 +508,21 @@ export function createOrca(orcaBin: string, summaryId: string | undefined, signa
         const chats = await listChats(bot).catch(() => null);
         return validChats(chats) ? chats : null;
       }));
-      // The newest closed item per bot, so a completion shows up even when no open item changed.
-      const doneRequest = readEachBot(async bot => {
-        const page: { items: Item[] } = await read('bot', 'item', 'list', `--bot=${bot.name}`, '--status', 'done', '--limit', '1');
-        return page.items.map(item => [bot.name, item.number, item.closedAt ?? null, item.lastEventId ?? null]);
-      }).then(rows => rows.flat(), () => null);
-      const [lists, activity, chats, done] = await Promise.all([readEachBot(openItems), activityRequest, chatsRequest, doneRequest]);
-      const waiting = lists.map(items => items.filter(item => item.status === 'needs_you'));
+      // The newest closed item per bot (read in the same serial pass), so a completion shows up
+      // even when no open item changed. One failed read leaves the whole digest unknown.
+      let doneFailed = false;
+      const [lists, activity, chats] = await Promise.all([readEachBot(async bot => {
+        const open = await openItems(bot);
+        const page: { items: Item[] } | null = await read<{ items: Item[] }>(
+          'bot', 'item', 'list', `--bot=${bot.name}`, '--status', 'done', '--limit', '1').catch(() => null);
+        if (!page) doneFailed = true;
+        return { open, head: page?.items.map(item => [bot.name, item.number, item.closedAt ?? null, item.lastEventId ?? null]) ?? [] };
+      }), activityRequest, chatsRequest]);
+      const done = doneFailed ? null : lists.flatMap(list => list.head);
+      const openLists = lists.map(list => list.open);
+      const waiting = openLists.map(items => items.filter(item => item.status === 'needs_you'));
       return {
-        board: lists.flatMap((items, i) => items.map(item =>
+        board: openLists.flatMap((items, i) => items.map(item =>
           [bots[i].name, item.number, item.status, item.lastActivityAt ?? null, item.title, item.chat?.id ?? null])),
         items: waiting.flatMap((items, i) => items.map(item =>
           [bots[i].name, item.number, item.status, item.lastActivityAt ?? null])),
