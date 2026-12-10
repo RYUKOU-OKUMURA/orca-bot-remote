@@ -13,8 +13,8 @@
 | `GET /api/bots` | `{"bots":[{"id":string,"name":string,"specialty":string?,"paused":boolean,"needsYou":number,"avatar":string?,"lastActivityAt":number?,"lastSaid":string?,"working":boolean,"activeWork":string?}]}` |
 | `GET /api/bots/{botName}/chats` | `{"chats":[{"id":string,"title":string?,"home":boolean,"lastActivityAt":number?,"lastAsked":string?,"lastSaid":string?,"working":boolean,"open":boolean}]}` |
 | `GET /api/bots/{botName}/chats/{chatId}/messages?limit=N` | `{"state":string?,"entries":[{"kind":"message","role":string,"text":string,"images"?:[{"id":string,"name":string,"alt":string?}]} \| {"kind":"tool","name":string,"state":string?}],"activeWorkers":[{"title":string,"tool":string?}]}` |
-| `GET /api/items` | `{"items":[{"bot":string,"number":number,"title":string,"status":string,"chatId":string?,"lastActivityAt":number?}]}` |
-| `GET /api/items/{botName}/{number}` | `{"bot":string,"number":number,"title":string,"status":string,"chatId":string?,"question":{"text":string,"options":[string],"prompt":string?,"reason":string?,"recommended":number?}?}` |
+| `GET /api/items` | `{"items":[{"bot":string,"number":number,"title":string,"status":string,"chatId":string?,"lastActivityAt":number?,"questionId":string?}]}` |
+| `GET /api/items/{botName}/{number}` | `{"bot":string,"number":number,"title":string,"status":string,"chatId":string?,"question":{"eventId":string,"text":string,"options":[string],"reason":string?,"questions":[{"prompt":string,"options":[{"label":string,"detail":string?}],"recommended":number?}]}?}` |
 | `GET /api/summary` | `{"summary":{"bot":string,"runAt":number,"content":string,"chatId":string?}?}` |
 
 - Bot 一覧の `needsYou` は Bot ごとの判断待ち件数です。`avatar` は `~/.orca/bots/*/bot.json` で Bot ID が一致し、`mascot:A1` のように英大文字1文字と数字1桁で指定されたマスコットです。`lastActivityAt` と `lastSaid` は一番新しい終了していないチャットの時刻と最後の返答です。該当する値が無い場合や、追加情報を取得できない場合は `null` です。
@@ -24,8 +24,7 @@
 - `botName` は Bot 一覧にある名前を URL エンコードしたパス区間です。チャット一覧には終了していない（`bot chats` で `closed` でない）チャットを `lastActivityAt` の降順で返します。時刻が `null` の行は末尾に並びます。
 - チャットの `open` は PC の Orca でタブとして開いているかを示します。作業状態と同じ `worktree ps` の結果から Bot ホーム（`botHome: true`）の `worktreeId` を求め、書き込みと同じペアリング接続で `session.tabs.list` を読み取り専用で呼び、`tabs[].type` が `agent-session` の `sessionId` に含まれるチャットを `true` にします。タブは Bot ホームごとに3秒キャッシュします。裏で動いているだけのチャットはタブでなければ `false` です。Home チャットは PC で常にピン留めのタブなので常に `true` です。ペアリングが未設定・無効な場合、タブを読めない場合、`worktree ps` の取得に失敗した場合や Bot ホームの行が無い場合は全チャットを `true` にします。
 - `chatId` は UUID 形式です。履歴を取得できるのは指定した Bot のチャットだけで、閉じたチャットも含みます。別の Bot や Bot 外のセッション、および旧パス `/api/chats/{chatId}/messages` は 404 です。履歴は古い行から順に返します。メッセージの `role` は通常 `user` または `assistant` です。`limit` は 1〜100 に丸めます。省略時や整数として読めない場合は 100 です。
-- 判断待ち一覧には全 Bot の `needs_you` 項目を新しい順に返します。`number` は正の整数です。質問があれば現在の質問イベントの本文と選択肢ラベルを返します。選択肢はイベント内の出現順です。`prompt` は質問1行（複数ある場合は改行区切り）、`reason` は理由（`ask.context`）、`recommended` は質問が1つのときのおすすめ選択肢の位置（`options` の添字）で、無ければ `null` です。質問が無ければ `question` は `null` です。
-- まとめは `automations runs --limit 20` で取得した、設定された自動化の直近20回の実行のうち、最新の完了済み定期実行を選びます。`bot` は自動化定義の Bot 名です。Bot 一覧から名前を特定できない場合は定義にある Bot ID を返します。`runAt` は予定時刻（Orca の `scheduledFor`）です。未設定、該当する実行が無い場合、または該当回の本文がまだ無い場合は `{"summary":null}` を返します。
+- 判断待ち一覧には全 Bot の `needs_you` 項目を新しい順に返します。`number` は正の整数です。質問があれば現在の質問イベントの本文と選択肢ラベルを返します。選択肢はイベント内の出現順です。`questions` は質問ごとの質問文・選択肢（補足 `detail` つき）・おすすめの位置（`options` の添字。範囲外は `null`）です。`reason` は理由（`ask.context`。文字列でなければ `null`）、`eventId` は現在の質問のイベントIDです。`bot` は自動化定義の Bot 名です。Bot 一覧から名前を特定できない場合は定義にある Bot ID を返します。`runAt` は予定時刻（Orca の `scheduledFor`）です。未設定、該当する実行が無い場合、または該当回の本文がまだ無い場合は `{"summary":null}` を返します。
 
 ### チャット画像
 
@@ -91,7 +90,7 @@
 | --- | --- | --- |
 | `POST /api/bots/{botName}/chats` | `{"text":string,"agent":string?,"model":string?,"effort":string?}` | `201 {"chatId":string}`。新規チャットを開いて本人として入力します。Orca が開いている空のチャットを再利用する場合があります。`agent`、`model`、`effort` は後述 |
 | `POST /api/bots/{botName}/chats/{chatId}/messages` | `{"text":string}` | `202 {"ok":true}`。指定した Bot のチャットに本人として入力します |
-| `POST /api/items/{botName}/{number}/answer` | `{"text":string}` | `200 {"ok":true}`。判断待ちに本人として回答します。選択肢ボタンの場合はラベルをそのまま指定します |
+| `POST /api/items/{botName}/{number}/answer` | `{"text":string,"questionId":string?}` | `200 {"ok":true}`。判断待ちに本人として回答します。選択肢ボタンの場合はラベル（質問が複数なら `質問 → ラベル`）を指定します。`questionId` は画面が示した質問のイベントIDで、現在の質問と違えば `409` で拒否します |
 
 | HTTP | JSON | 条件 |
 | --- | --- | --- |

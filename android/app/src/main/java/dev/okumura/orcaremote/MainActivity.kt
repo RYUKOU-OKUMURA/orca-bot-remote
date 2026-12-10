@@ -132,7 +132,7 @@ internal class ConnectionStore(application: Application) : AndroidViewModel(appl
         }
         if (verified.url != connection?.url) {
             editor.remove("lastMemoBot")
-            editor.remove(NotifiedItems).remove(NotifiedSummary).remove(SummaryInitialized)
+            editor.remove(NotifiedItems)
         }
         editor.apply()
         if (connectionChanged) QuickMemoWidgetProvider.resetCount(getApplication())

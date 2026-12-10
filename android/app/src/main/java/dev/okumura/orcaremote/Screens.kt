@@ -865,6 +865,8 @@ internal fun ItemsScreen(
     }
 }
 
+private const val AnsweredQuestion = "questionId"
+
 @Composable
 internal fun ItemScreen(
     api: OrcaApi,
@@ -879,12 +881,13 @@ internal fun ItemScreen(
 ) {
     val model = liveScreenModel(api, ScreenUpdates.ITEMS) { api.item(bot, number) }
     val sender: SendModel<Unit> = viewModel {
-        SendModel(createSavedStateHandle(), onFailure = {
+        val handle = createSavedStateHandle()
+        SendModel(handle, onFailure = {
             if (it == ApiError.CONFLICT) {
                 refreshAfterAnswer()
                 model.load(afterCurrent = true)
             }
-        }) { api.answer(bot, number, it) }
+        }) { api.answer(bot, number, it, handle.get<String>(AnsweredQuestion)) }
     }
     val result = sender.result
     LaunchedEffect(result) {
@@ -894,6 +897,10 @@ internal fun ItemScreen(
         if (result != null && isCurrent) answered()
     }
     var choice by rememberSaveable { mutableStateOf<String?>(null) }
+    var choiceId by rememberSaveable { mutableStateOf<String?>(null) }
+    // Typed answers go to the question on screen when the button is pressed.
+    val shownQuestion = model.data?.question?.eventId
+    LaunchedEffect(shownQuestion) { sender.savedState[AnsweredQuestion] = shownQuestion }
     var reasonOpen by rememberSaveable { mutableStateOf(false) }
     var explaining by remember { mutableStateOf(false) }
     var explainError by remember { mutableStateOf<String?>(null) }
@@ -904,6 +911,7 @@ internal fun ItemScreen(
         if (sender.deliveryUncertain) {
             ResendDialog({ choice = null }) {
                 choice = null
+                sender.savedState[AnsweredQuestion] = choiceId
                 sender.submit(label, resendConfirmed = true)
             }
         } else {
@@ -914,6 +922,7 @@ internal fun ItemScreen(
                 confirmButton = {
                     OrcaTextButton(onClick = {
                         choice = null
+                        sender.savedState[AnsweredQuestion] = choiceId
                         sender.submit(label)
                     }) { Text("はい") }
                 },
@@ -939,53 +948,70 @@ internal fun ItemScreen(
                     Text(item.title, style = MaterialTheme.typography.headlineSmall)
                     Text("質問はありません")
                 } else {
-                    // Older servers send only the full text; show it whole in the question's place.
-                    if (question.prompt != null) {
-                        Text(question.prompt, style = MaterialTheme.typography.headlineSmall)
-                    } else {
-                        MarkdownText(question.text)
+                    val enabled = canAnswer && !sender.sending && sender.result == null
+                    val choose = { text: String ->
+                        focus.clearFocus()
+                        choiceId = question.eventId
+                        choice = text
                     }
-                    if (canAnswer) {
-                        question.options.forEachIndexed { index, label ->
-                            val onClick = {
-                                focus.clearFocus()
-                                choice = label
+                    if (question.questions.isEmpty()) {
+                        // Older servers send only the full text; show it whole with the labels.
+                        MarkdownText(question.text)
+                        if (canAnswer) question.options.forEach { label ->
+                            OrcaOutlinedButton({ choose(label) }, Modifier.fillMaxWidth(), enabled) {
+                                Text(label, style = MaterialTheme.typography.bodyLarge)
                             }
-                            val enabled = !sender.sending && sender.result == null
-                            if (index == question.recommended) {
-                                Button(onClick, Modifier.fillMaxWidth(), enabled, shape = MaterialTheme.shapes.medium) {
-                                    Text("$label（おすすめ）", style = MaterialTheme.typography.bodyLarge)
+                        }
+                    }
+                    val several = question.questions.size > 1
+                    question.questions.forEach { ask ->
+                        if (ask.prompt.isNotBlank()) {
+                            Text(ask.prompt, style = if (several) MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineSmall)
+                        }
+                        if (canAnswer) ask.options.forEachIndexed { index, option ->
+                            val text = answerText(ask, option.label, several)
+                            if (index == ask.recommended) {
+                                Button({ choose(text) }, Modifier.fillMaxWidth(), enabled, shape = MaterialTheme.shapes.medium) {
+                                    Text("${option.label}（おすすめ）", style = MaterialTheme.typography.bodyLarge)
                                 }
                             } else {
-                                OrcaOutlinedButton(onClick, Modifier.fillMaxWidth(), enabled) {
-                                    Text(label, style = MaterialTheme.typography.bodyLarge)
+                                OrcaOutlinedButton({ choose(text) }, Modifier.fillMaxWidth(), enabled) {
+                                    Text(option.label, style = MaterialTheme.typography.bodyLarge)
                                 }
                             }
                         }
                     }
-                    question.reason?.let { reason ->
-                        Text(
-                            (if (reasonOpen) "▾ " else "▸ ") + "理由",
-                            Modifier.fillMaxWidth().clickable { reasonOpen = !reasonOpen }.padding(vertical = 4.dp)
-                                .semantics { heading() },
-                            style = MaterialTheme.typography.titleSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        if (reasonOpen) MarkdownText(reason)
+                    if (hasReasonContent(question)) {
+                        FoldHeader("理由", null, reasonOpen) { reasonOpen = !reasonOpen }
+                        if (reasonOpen) {
+                            question.reason?.let { MarkdownText(it) }
+                            question.questions.forEach { ask ->
+                                ask.options.filter { it.detail != null }.forEach { option ->
+                                    Text("${option.label}：${option.detail}", style = MaterialTheme.typography.bodyMedium)
+                                }
+                            }
+                        }
                     }
                     OrcaTextButton(
                         onClick = {
                             explaining = true
+                            explainError = null
                             scope.launch {
                                 val failure = try {
-                                    val home = api.chats(MainBotName).chats.firstOrNull { it.home }
-                                        ?: throw ApiFailure(ApiError.ORCA)
-                                    api.sendMessage(MainBotName, home.id, explainRequest(bot, number, item.title, question))
-                                    openChat(MainBotName, home.id, "Home Chat")
-                                    null
-                                } catch (failure: ApiFailure) { failure.error }
+                                    // A confidential bot's item is explained in its own chat, never the main bot's.
+                                    val own = bot in ConfidentialBots
+                                    val target = if (own) bot else MainBotName
+                                    val chatId = if (own) item.chatId else explainChat(api.chats(MainBotName).chats)?.id
+                                    if (chatId == null) {
+                                        "送り先のチャットがありません"
+                                    } else {
+                                        api.sendMessage(target, chatId, explainRequest(bot, number, item.title, question))
+                                        openChat(target, chatId, if (own) item.title else "Home Chat")
+                                        null
+                                    }
+                                } catch (failure: ApiFailure) { failure.error.text }
                                 explaining = false
-                                explainError = failure?.text
+                                explainError = failure
                             }
                         },
                         enabled = !explaining && !sender.sending,

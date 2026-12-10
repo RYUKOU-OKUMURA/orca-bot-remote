@@ -341,7 +341,7 @@ export function createApi({ orcaBin, digest, summaryId, write = createOrcaWrite(
       if (answer && text !== null && text.length > maxAnswerLength) {
         return send(400, { error: 'bad_request', message: '判断待ちへの回答は前後の空白を含め、8000 UTF-16 コード単位以内で指定してください。' });
       }
-      const questionId = answer ? body.questionId : undefined;
+      const questionId = answer ? body.questionId ?? undefined : undefined;
       if (questionId !== undefined && (typeof questionId !== 'string' || !questionId || questionId.length > 128)) {
         throw new BadInput(invalidText);
       }

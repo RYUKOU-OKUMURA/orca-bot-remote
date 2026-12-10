@@ -99,18 +99,58 @@ class ApiTest {
         )
     }
 
+    private val twoQuestions = Question(
+        text = "全文", options = listOf("はい", "いいえ", "はい"), eventId = "e9", reason = "精度のため",
+        questions = listOf(
+            AskQuestion("公開する？", listOf(AskOption("はい", "本番へ"), AskOption("いいえ")), recommended = 0),
+            AskQuestion("通知する？", listOf(AskOption("はい")), recommended = null),
+        ),
+    )
+
     @Test
-    fun approvalCardFieldsAndExplainRequest() {
+    fun questionsDecodeWithDetailsAndAbsentFieldsFromOlderServers() {
         val item = apiJson.decodeFromString<ItemDetail>(
             """{"bot":"3年計画","number":114,"title":"仕分け","status":"needs_you","chatId":null,
-                "question":{"text":"全文","options":["今日","明日"],"prompt":"今日付ける？","reason":"精度のため","recommended":0}}"""
+                "question":{"eventId":"e9","text":"全文","options":["はい","いいえ","はい"],"reason":"精度のため",
+                "questions":[{"prompt":"公開する？","options":[{"label":"はい","detail":"本番へ"},{"label":"いいえ","detail":null}],"recommended":0},
+                {"prompt":"通知する？","options":[{"label":"はい","detail":null}],"recommended":null}]}}"""
         )
-        val question = item.question!!
-        assertEquals(Question("全文", listOf("今日", "明日"), "今日付ける？", "精度のため", 0), question)
+        assertEquals(twoQuestions, item.question)
+        val old = apiJson.decodeFromString<Question>("""{"text":"全文","options":["a"]}""")
+        assertEquals(Question("全文", listOf("a")), old)
+        assertFalse(hasReasonContent(old))
+        assertTrue(hasReasonContent(old.copy(questions = listOf(AskQuestion("q", listOf(AskOption("a", "補足")))))))
+    }
+
+    @Test
+    fun severalQuestionsAreAnsweredAsQuestionArrowLabel() {
+        val (first, second) = twoQuestions.questions
+        assertEquals("公開する？ → はい", answerText(first, "はい", several = true))
+        assertEquals("通知する？ → はい", answerText(second, "はい", several = true))
+        assertEquals("はい", answerText(first, "はい", several = false))
+        assertEquals("はい", answerText(AskQuestion("", first.options), "はい", several = true))
+    }
+
+    @Test
+    fun explainRequestCarriesEveryQuestionDetailRecommendationAndReason() {
         assertEquals(
-            "この承認を噛み砕いて説明して。\nBot：3年計画／項目 #114「仕分け」\n質問：今日付ける？\n選択肢：今日／明日",
-            explainRequest(item.bot, item.number, item.title, question),
+            "この承認を噛み砕いて説明して。\nBot：3年計画／項目 #114「仕分け」\n" +
+                "質問：公開する？\n・はい：本番へ（おすすめ）\n・いいえ\n質問：通知する？\n・はい\n理由：精度のため",
+            explainRequest("3年計画", 114, "仕分け", twoQuestions),
         )
+        assertEquals(
+            "この承認を噛み砕いて説明して。\nBot：A／項目 #1「題」\n質問：全文\n選択肢：x／y",
+            explainRequest("A", 1, "題", Question("全文", listOf("x", "y"))),
+        )
+    }
+
+    @Test
+    fun explainGoesToHomeThenTheNewestOpenChatThenAnyChat() {
+        fun chat(id: String, home: Boolean = false, open: Boolean = true) = Chat(id, home = home, open = open)
+        assertEquals("h", explainChat(listOf(chat("a"), chat("h", home = true)))?.id)
+        assertEquals("b", explainChat(listOf(chat("a", open = false), chat("b")))?.id)
+        assertEquals("a", explainChat(listOf(chat("a", open = false)))?.id)
+        assertNull(explainChat(emptyList()))
     }
 
     @Test

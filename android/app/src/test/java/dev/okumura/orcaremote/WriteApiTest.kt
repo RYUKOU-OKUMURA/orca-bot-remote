@@ -111,6 +111,12 @@ class WriteApiTest {
     }
 
     @Test
+    fun answerCarriesTheQuestionItWasShownFor() {
+        assertEquals("""{"text":"はい","questionId":"e9"}""", apiJson.encodeToString(AnswerInput("はい", "e9")))
+        assertEquals("""{"text":"はい"}""", apiJson.encodeToString(AnswerInput("はい")))
+    }
+
+    @Test
     fun errorCodesDistinguishRejectionFromUncertainDelivery() {
         assertEquals(ApiError.BAD_REQUEST, writeResponseError(400))
         assertEquals(ApiError.UNAUTHORIZED, writeResponseError(401))

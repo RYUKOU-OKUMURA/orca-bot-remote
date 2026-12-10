@@ -29,8 +29,6 @@ import kotlinx.coroutines.withContext
 
 internal const val NotificationsEnabled = "notificationsEnabled"
 internal const val NotifiedItems = "notifiedItems"
-internal const val NotifiedSummary = "notifiedSummary"
-internal const val SummaryInitialized = "summaryInitialized"
 internal val notificationSettingsMutex = Mutex()
 internal const val NotificationScheme = "orca-notification"
 private const val NotificationWork = "orca-notifications"
@@ -88,28 +86,30 @@ internal object NotificationSync {
                 manager.areNotificationsEnabled() && (manager.getNotificationChannel(it)?.importance ?: 0) > NotificationManager.IMPORTANCE_NONE
             }
         }
-        val newItems = decideNotifications(previous, items, null, summaryUpdated = false,
-            canNotifyItems = delivery() != null).newItems
-        val questionsRequest = async {
-            newItems.map { item ->
-                async { item to readOrNull { api.item(item.bot, item.number).question } }
-            }.awaitAll().toMap()
-        }
-        val questions = questionsRequest.await()
+        val newItems = decideNotifications(previous, items, canNotifyItems = delivery() != null).newItems
+        val details = newItems.map { item ->
+            async { item to readOrNull { api.item(item.bot, item.number) } }
+        }.awaitAll().toMap()
         notificationSettingsMutex.withLock {
             ensureActive()
             if (!connection.matches(prefs.enabledConnection()) || connectionId != prefs.getString(NotificationConnectionId, "")) return@withLock
             val itemChannel = delivery()
-            val decision = decideNotifications(previous, items, null, summaryUpdated = false, canNotifyItems = itemChannel != null)
+            val decision = decideNotifications(previous, items, canNotifyItems = itemChannel != null)
             if (decision.history != previous && !prefs.editHistory(decision.history).commit()) {
                 prefs.editHistory(previous).apply()
                 return@withLock
             }
             decision.newItems.forEach { item ->
+                val detail = details[item]
+                // Answered on the PC since the list was read: nothing left to ask.
+                if (detail != null && detail.status != "needs_you") return@forEach
                 val target = notificationTarget("item", item.bot, item.number.toString())
-                val question = questions[item]
-                manager.post(context, itemChannel!!, target, "判断待ち：${item.bot}", (question?.prompt ?: question?.text)?.ifBlank { null } ?: item.title) {
-                    addResponseActions(context, target, question?.options.orEmpty())
+                val question = detail?.question
+                val asks = question?.questions.orEmpty()
+                manager.post(context, itemChannel!!, target, "判断待ち：${item.bot}",
+                    asks.map { it.prompt }.filter(String::isNotBlank).joinToString("\n").ifBlank { question?.text?.ifBlank { null } ?: item.title }) {
+                    // Label-only buttons are ambiguous when an item asks several questions.
+                    addResponseActions(context, target, asks.singleOrNull()?.options?.map { it.label }.orEmpty(), question?.eventId)
                 }
             }
             if (decision.remainingItems > 0) {
@@ -124,20 +124,16 @@ internal fun Connection.matches(other: Connection?) = url == other?.url && token
 internal fun SharedPreferences.enabledConnection() =
     if (getBoolean(NotificationsEnabled, true)) savedConnection() else null
 
-private fun SharedPreferences.notificationHistory(): NotificationHistory {
-    val items = getStringSet(NotifiedItems, null)
-    val runAt = getLong(NotifiedSummary, 0).takeIf { contains(NotifiedSummary) }
-    return NotificationHistory(items, runAt, getBoolean(SummaryInitialized, items != null))
-}
+private fun SharedPreferences.notificationHistory() = NotificationHistory(getStringSet(NotifiedItems, null))
 
 private fun SharedPreferences.editHistory(history: NotificationHistory): SharedPreferences.Editor =
-    edit().putStringSet(NotifiedItems, history.items).putBoolean(SummaryInitialized, history.summaryInitialized).apply {
-        val runAt = history.summaryRunAt
-        if (runAt == null) remove(NotifiedSummary) else putLong(NotifiedSummary, runAt)
-    }
+    edit().putStringSet(NotifiedItems, history.items)
 
 internal fun createNotificationChannels(context: Context) {
-    context.getSystemService(NotificationManager::class.java).createNotificationChannels(
+    val manager = context.getSystemService(NotificationManager::class.java)
+    // Channels of the reply and summary notifications this app no longer posts.
+    listOf("chat-replies", "summaries").forEach(manager::deleteNotificationChannel)
+    manager.createNotificationChannels(
         listOf(
             NotificationChannel(ItemsChannel, "判断待ち", NotificationManager.IMPORTANCE_HIGH),
             NotificationChannel(QuietChannel, "おやすみ中の通知", NotificationManager.IMPORTANCE_LOW).apply {
