@@ -78,78 +78,42 @@ internal object NotificationSync {
             val publish = QuickMemoWidgetProvider.startCountRead(context, connection)
             readOrNull { api.items().items.also { items -> publish(items.count { it.status == "needs_you" }) } }
         }
-        val summaryRequest = async { readOrNull { api.summary() } }
-        val botsRequest = async { readOrNull { api.bots().bots } }
         val items = itemsRequest.await()
-        val summary = summaryRequest.await()
-        val bots = botsRequest.await()
         val previous = prefs.notificationHistory()
-        val oldReplies = readNotificationJson<Map<String, ReplyStamp>> {
-            prefs.getString(ReplyHistory, null)
-        }.orEmpty()
-        val replies = bots?.let { decideReplies(oldReplies, it) }
         val manager = context.getSystemService(NotificationManager::class.java)
-        fun delivery(channel: String, target: ChatTarget? = null): String? {
+        fun delivery(): String? {
             val details = prefs.notificationPrefs()
             val now = LocalTime.now()
-            return notificationChannel(channel, details.quietAt(now.hour, now.minute), details.replies, target,
-                ActiveChatTracker.current)?.takeIf {
+            return notificationChannel(details.quietAt(now.hour, now.minute)).takeIf {
                 manager.areNotificationsEnabled() && (manager.getNotificationChannel(it)?.importance ?: 0) > NotificationManager.IMPORTANCE_NONE
             }
         }
         val newItems = decideNotifications(previous, items, null, summaryUpdated = false,
-            canNotifyItems = delivery(ItemsChannel) != null).newItems
+            canNotifyItems = delivery() != null).newItems
         val questionsRequest = async {
             newItems.map { item ->
                 async { item to readOrNull { api.item(item.bot, item.number).question } }
             }.awaitAll().toMap()
         }
-        val chats = replies?.newReplies.orEmpty().filter { delivery(RepliesChannel) != null }.map { bot ->
-            async {
-                val chat = readOrNull { api.chats(bot.name).chats }?.singleOrNull {
-                    it.lastActivityAt == bot.lastActivityAt && it.lastSaid == bot.lastSaid
-                }
-                bot to ChatTarget(bot.name, chat?.id)
-            }
-        }.awaitAll()
         val questions = questionsRequest.await()
         notificationSettingsMutex.withLock {
             ensureActive()
             if (!connection.matches(prefs.enabledConnection()) || connectionId != prefs.getString(NotificationConnectionId, "")) return@withLock
-            val itemChannel = delivery(ItemsChannel)
-            val summaryChannel = delivery(SummaryChannel)
-            val decision = decideNotifications(previous, items, summary?.summary?.runAt, summaryUpdated = summary != null,
-                canNotifyItems = itemChannel != null, canNotifySummary = summaryChannel != null)
-            if (decision.history != previous || (replies != null && oldReplies != replies.history)) {
-                val editor = prefs.editHistory(decision.history)
-                if (replies != null) editor.putString(ReplyHistory, apiJson.encodeToString(replies.history))
-                if (!editor.commit()) {
-                    prefs.editHistory(previous).putString(ReplyHistory, apiJson.encodeToString(oldReplies)).apply()
-                    return@withLock
-                }
+            val itemChannel = delivery()
+            val decision = decideNotifications(previous, items, null, summaryUpdated = false, canNotifyItems = itemChannel != null)
+            if (decision.history != previous && !prefs.editHistory(decision.history).commit()) {
+                prefs.editHistory(previous).apply()
+                return@withLock
             }
             decision.newItems.forEach { item ->
                 val target = notificationTarget("item", item.bot, item.number.toString())
                 val question = questions[item]
-                manager.post(context, itemChannel!!, target, "判断待ち：${item.bot}", question?.text?.ifBlank { item.title } ?: item.title) {
+                manager.post(context, itemChannel!!, target, "判断待ち：${item.bot}", (question?.prompt ?: question?.text)?.ifBlank { null } ?: item.title) {
                     addResponseActions(context, target, question?.options.orEmpty())
                 }
             }
             if (decision.remainingItems > 0) {
                 manager.post(context, itemChannel!!, notificationTarget("items"), "判断待ち", "ほか ${decision.remainingItems} 件")
-            }
-            if (decision.notifySummary) {
-                val title = summaryTitle(summary?.summary?.runAt)
-                manager.post(context, summaryChannel!!, notificationTarget("summary"), title, "${title}が届きました")
-            }
-            chats.forEach { (bot, chat) ->
-                delivery(RepliesChannel, chat)?.let { channel ->
-                    val target = chat.chatId?.let { notificationTarget("chat", bot.name, it) }
-                        ?: notificationTarget("chats", bot.name)
-                    manager.post(context, channel, target, "ボットの返答：${bot.name}", bot.lastSaid.orEmpty()) {
-                        if (chat.chatId != null) addResponseActions(context, target, emptyList(), bot.lastActivityAt ?: 0)
-                    }
-                }
             }
         }
     }
@@ -176,8 +140,6 @@ internal fun createNotificationChannels(context: Context) {
     context.getSystemService(NotificationManager::class.java).createNotificationChannels(
         listOf(
             NotificationChannel(ItemsChannel, "判断待ち", NotificationManager.IMPORTANCE_HIGH),
-            NotificationChannel(RepliesChannel, "ボットの返答", NotificationManager.IMPORTANCE_DEFAULT),
-            NotificationChannel(SummaryChannel, summaryTitle(null), NotificationManager.IMPORTANCE_DEFAULT),
             NotificationChannel(QuietChannel, "おやすみ中の通知", NotificationManager.IMPORTANCE_LOW).apply {
                 setSound(null, null)
                 enableVibration(false)

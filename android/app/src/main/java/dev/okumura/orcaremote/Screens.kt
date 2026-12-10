@@ -59,6 +59,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.foundation.clickable
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.heading
@@ -893,6 +894,10 @@ internal fun ItemScreen(
         if (result != null && isCurrent) answered()
     }
     var choice by rememberSaveable { mutableStateOf<String?>(null) }
+    var reasonOpen by rememberSaveable { mutableStateOf(false) }
+    var explaining by remember { mutableStateOf(false) }
+    var explainError by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
     val canAnswer = canAnswerItem(model.data?.status, model.error)
     val focus = LocalFocusManager.current
     if (canAnswer) choice?.let { label ->
@@ -917,7 +922,7 @@ internal fun ItemScreen(
         }
     }
     BackHandler(sender.sending) {}
-    Page("判断待ちの詳細", back = { if (!sender.sending) back() }, action = { RefreshAction(model) }) { modifier ->
+    Page("判断待ち", back = { if (!sender.sending) back() }, action = { RefreshAction(model) }) { modifier ->
         DetailContent(modifier.imePadding()) {
             val item = model.data
             val error = model.error
@@ -929,31 +934,64 @@ internal fun ItemScreen(
             }
             if (item != null) {
                 Text(bot, color = MaterialTheme.colorScheme.tertiary, style = MaterialTheme.typography.labelLarge)
-                Text(item.title, style = MaterialTheme.typography.headlineSmall)
                 val question = item.question
                 if (question == null) {
+                    Text(item.title, style = MaterialTheme.typography.headlineSmall)
                     Text("質問はありません")
                 } else {
-                    Surface(
-                        modifier = Modifier.fillMaxWidth(),
-                        color = MaterialTheme.colorScheme.surface,
-                        shape = MaterialTheme.shapes.large,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    ) {
-                        MarkdownText(question.text, Modifier.padding(OrcaInset))
+                    // Older servers send only the full text; show it whole in the question's place.
+                    if (question.prompt != null) {
+                        Text(question.prompt, style = MaterialTheme.typography.headlineSmall)
+                    } else {
+                        MarkdownText(question.text)
                     }
                     if (canAnswer) {
-                        question.options.forEach { label ->
-                            OrcaOutlinedButton(
-                                onClick = {
-                                    focus.clearFocus()
-                                    choice = label
-                                },
-                                enabled = !sender.sending && sender.result == null,
-                                modifier = Modifier.fillMaxWidth(),
-                            ) { Text(label, style = MaterialTheme.typography.bodyLarge) }
+                        question.options.forEachIndexed { index, label ->
+                            val onClick = {
+                                focus.clearFocus()
+                                choice = label
+                            }
+                            val enabled = !sender.sending && sender.result == null
+                            if (index == question.recommended) {
+                                Button(onClick, Modifier.fillMaxWidth(), enabled, shape = MaterialTheme.shapes.medium) {
+                                    Text(label, style = MaterialTheme.typography.bodyLarge)
+                                    Text("　おすすめ", style = MaterialTheme.typography.labelLarge)
+                                }
+                            } else {
+                                OrcaOutlinedButton(onClick, Modifier.fillMaxWidth(), enabled) {
+                                    Text(label, style = MaterialTheme.typography.bodyLarge)
+                                }
+                            }
                         }
                     }
+                    question.reason?.let { reason ->
+                        Text(
+                            (if (reasonOpen) "▾ " else "▸ ") + "理由",
+                            Modifier.fillMaxWidth().clickable { reasonOpen = !reasonOpen }.padding(vertical = 4.dp)
+                                .semantics { heading() },
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        if (reasonOpen) MarkdownText(reason)
+                    }
+                    OrcaTextButton(
+                        onClick = {
+                            explaining = true
+                            scope.launch {
+                                val failure = try {
+                                    val home = api.chats(MainBotName).chats.firstOrNull { it.home }
+                                        ?: throw ApiFailure(ApiError.ORCA)
+                                    api.sendMessage(MainBotName, home.id, explainRequest(bot, number, item.title, question))
+                                    openChat(MainBotName, home.id, "Home Chat")
+                                    null
+                                } catch (failure: ApiFailure) { failure.error }
+                                explaining = false
+                                explainError = failure?.text
+                            }
+                        },
+                        enabled = !explaining && !sender.sending,
+                    ) { Text("よく分からん") }
+                    explainError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 }
             }
             if (canAnswer || sender.draft.isNotEmpty()) {

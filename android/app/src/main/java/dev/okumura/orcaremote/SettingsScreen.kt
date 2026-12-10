@@ -147,7 +147,6 @@ internal fun SettingsScreen(
                 Text("通知を許可する")
             }
             Text("通知の詳細", style = MaterialTheme.typography.headlineSmall)
-            NotificationToggle("ボットの返答も通知する", details.replies) { onDetailsChanged(details.copy(replies = it)) }
             NotificationToggle("おやすみ時間", details.quietHours) { onDetailsChanged(details.copy(quietHours = it)) }
             if (details.quietHours) {
                 Row(horizontalArrangement = Arrangement.spacedBy(OrcaInset)) {

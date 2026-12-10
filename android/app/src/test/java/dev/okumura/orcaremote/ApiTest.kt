@@ -100,6 +100,20 @@ class ApiTest {
     }
 
     @Test
+    fun approvalCardFieldsAndExplainRequest() {
+        val item = apiJson.decodeFromString<ItemDetail>(
+            """{"bot":"3年計画","number":114,"title":"仕分け","status":"needs_you","chatId":null,
+                "question":{"text":"全文","options":["今日","明日"],"prompt":"今日付ける？","reason":"精度のため","recommended":0}}"""
+        )
+        val question = item.question!!
+        assertEquals(Question("全文", listOf("今日", "明日"), "今日付ける？", "精度のため", 0), question)
+        assertEquals(
+            "この承認を噛み砕いて説明して。\nBot：3年計画／項目 #114「仕分け」\n質問：今日付ける？\n選択肢：今日／明日",
+            explainRequest(item.bot, item.number, item.title, question),
+        )
+    }
+
+    @Test
     fun missingOptionalData() {
         val item = apiJson.decodeFromString<ItemDetail>(
             """{"bot":"メインBot","number":7,"title":"公開時間","status":"needs_you","chatId":null,"question":null}"""

@@ -115,7 +115,23 @@ data class ItemDetail(
 )
 
 @Serializable
-data class Question(val text: String, val options: List<String>)
+data class Question(
+    val text: String,
+    val options: List<String>,
+    val prompt: String? = null,
+    val reason: String? = null,
+    val recommended: Int? = null,
+)
+
+internal const val MainBotName = "メインBot"
+
+/** The BOSS-voiced request that asks the main bot to explain one approval in plain words. */
+internal fun explainRequest(bot: String, number: Long, title: String, question: Question) = buildString {
+    appendLine("この承認を噛み砕いて説明して。")
+    appendLine("Bot：$bot／項目 #$number「$title」")
+    appendLine("質問：${question.prompt ?: question.text}")
+    if (question.options.isNotEmpty()) append("選択肢：${question.options.joinToString("／")}")
+}.trimEnd()
 
 @Serializable
 data class LatestSummary(val summary: Summary? = null)
