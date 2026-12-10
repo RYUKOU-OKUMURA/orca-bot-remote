@@ -4,6 +4,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -60,7 +61,7 @@ internal fun ActivityStrip(
     var open by rememberSaveable { mutableStateOf<StripGroup?>(null) }
     val colors = MaterialTheme.colorScheme
     Column(Modifier.fillMaxWidth()) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = OrcaInset), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+        FlowRow(Modifier.fillMaxWidth().padding(horizontal = OrcaInset), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
             for (group in StripGroup.entries) {
                 val count = counts.getValue(group)
                 Text(
@@ -74,7 +75,7 @@ internal fun ActivityStrip(
                         group == StripGroup.WAITING -> colors.tertiary
                         else -> colors.onSurface
                     },
-                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    maxLines = 1,
                 )
             }
         }
