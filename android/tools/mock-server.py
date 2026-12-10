@@ -235,8 +235,11 @@ def board_snapshot():
     tasks = [dict(ITEM, avatar="mascot:A1", lastActivityAt=START_MS - 60_000),
              dict(bot=BOT, avatar="mascot:A1", number=8, title="下書きを作成", status="in_progress", chatId=HOME_ID),
              dict(bot=BOT, avatar="mascot:A1", number=9, title="来週の予定を確認", status="planned", chatId=None)]
+    now = int(time.time() * 1000)
+    # Never before local midnight: right after it the done rows would leave "today" and the strip would change.
+    midnight = int(time.mktime(time.localtime()[:3] + (0, 0, 0, 0, 0, -1)) * 1000)
     row = lambda n, t, r=None, ago=0: {"bot": BOT, "avatar": "mascot:A1", "number": n, "title": t, "result": r,
-                                       "closedAt": int(time.time() * 1000) - ago}
+                                       "closedAt": max(now - ago, midnight + n)}
     activity = {"waiting": {"count": 2, "rows": [row(7, "週末のお知らせの公開時間"), row(8, "投稿の仕上げ")]},
                 "working": {"count": 1, "rows": [row(9, "来週の予定を確認")]},
                 "done": {"count": 2, "rows": [row(3, "下書きを作成", "2案を用意しました", 3_600_000),

@@ -76,7 +76,7 @@ internal fun BotRow(bot: Bot, unread: Boolean, expanded: Boolean, open: () -> Un
                 bot.paused -> "停止中"
                 else -> markdownPreview(bot.lastSaid) ?: bot.specialty
             },
-            subtitleIcon = if (bot.needsYou > 0) R.drawable.ic_pending else R.drawable.ic_activity,
+            subtitleIcon = R.drawable.ic_pending.takeIf { bot.needsYou > 0 },
             subtitleColor = if (bot.needsYou > 0) colors.tertiary else colors.onSurfaceVariant,
             subtitleMaxLines = if (pausedWithPendingItems) Int.MAX_VALUE else 1,
             caption = relativeTime(bot.lastActivityAt, compact = true),
@@ -135,17 +135,21 @@ internal fun ChatRow(
     }
 }
 
-/** Collapsible "▸ label (N件)" heading for a list's secondary section. */
+/** Collapsible "label (N件)" heading for a list's secondary section; the chevron turns down when open. */
 @Composable
 internal fun FoldHeader(
     label: String, count: Int?, expanded: Boolean, modifier: Modifier = Modifier, inset: Dp = 8.dp, toggle: () -> Unit,
-) = Text(
-    (if (expanded) "▾ " else "▸ ") + label + (count?.let { " (${it}件)" } ?: ""),
+) = Row(
     modifier.fillMaxWidth().clip(MaterialTheme.shapes.small).clickable { toggle() }
-        .heightIn(min = 48.dp).padding(horizontal = inset, vertical = 12.dp).semantics { heading() },
-    style = MaterialTheme.typography.titleSmall,
-    color = MaterialTheme.colorScheme.onSurfaceVariant,
-)
+        .heightIn(min = 48.dp).padding(horizontal = inset, vertical = 12.dp)
+        .semantics(mergeDescendants = true) { heading() },
+    horizontalArrangement = Arrangement.spacedBy(6.dp),
+    verticalAlignment = Alignment.CenterVertically,
+) {
+    val color = MaterialTheme.colorScheme.onSurfaceVariant
+    Text(label + (count?.let { " (${it}件)" } ?: ""), style = MaterialTheme.typography.labelLarge, color = color)
+    OrcaIcon(if (expanded) R.drawable.ic_expanded else R.drawable.ic_chevron, modifier = Modifier.size(18.dp), tint = color)
+}
 
 @Composable
 internal fun ListRow(

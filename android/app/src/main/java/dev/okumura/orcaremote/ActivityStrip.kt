@@ -1,6 +1,13 @@
 package dev.okumura.orcaremote
 
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -36,7 +43,10 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.runtime.remember
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -60,6 +70,17 @@ internal fun BoardSnapshot.stripGroups(today: LocalDate, zone: ZoneId = ZoneId.s
 }
 
 private const val StripRowCap = 20
+
+/** Spreads the groups across the line while all of them fit on it; once they wrap, each line starts at the left. */
+private class SpreadWhenWhole(private val count: Int) : Arrangement.Horizontal {
+    override fun Density.arrange(totalSize: Int, sizes: IntArray, layoutDirection: LayoutDirection, outPositions: IntArray) =
+        with(if (sizes.size == count) Arrangement.SpaceBetween else Arrangement.Start) {
+            arrange(totalSize, sizes, layoutDirection, outPositions)
+        }
+}
+
+/** With [OrcaGap] outside, puts the numbers on the page's 16dp edge while the ripple reaches past them. */
+private val StripCellPadding = OrcaInset - OrcaGap
 
 /** One board read for the strip: after the conversation first shows, then only when the board changes. */
 @Composable
@@ -87,27 +108,36 @@ internal fun ActivityStrip(
     val maxList = minOf(240, (LocalConfiguration.current.screenHeightDp * 0.3f).toInt()).dp
     val colors = MaterialTheme.colorScheme
     Column(Modifier.fillMaxWidth()) {
-        FlowRow(Modifier.fillMaxWidth().padding(horizontal = OrcaInset), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+        // Number over label: three groups fit one line at 320dp; with large fonts whole groups wrap, never a label.
+        FlowRow(
+            Modifier.fillMaxWidth().padding(horizontal = OrcaGap),
+            horizontalArrangement = remember(groups.size) { SpreadWhenWhole(groups.size) },
+        ) {
             for ((group, view) in groups) {
                 val count = view.count
-                Text(
-                    "${group.label} $count",
-                    Modifier.clickable(enabled = count > 0) { chosen = if (open == group) null else group }
-                        .heightIn(min = 48.dp).semantics { selected = open == group }.padding(vertical = 12.dp),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = when {
-                        count == 0 -> colors.onSurfaceVariant
-                        open == group -> colors.primary
-                        group == StripGroup.WAITING -> colors.tertiary
-                        else -> colors.onSurface
-                    },
-                    maxLines = 1,
-                )
+                val selected = open == group
+                val color = when {
+                    count == 0 -> colors.onSurfaceVariant
+                    selected -> colors.primary
+                    group == StripGroup.WAITING -> colors.tertiary
+                    else -> colors.onSurface
+                }
+                Column(
+                    Modifier.width(IntrinsicSize.Max).clip(MaterialTheme.shapes.small)
+                        .clickable(enabled = count > 0, role = Role.Tab) { chosen = if (selected) null else group }
+                        .semantics(mergeDescendants = true) { this.selected = selected }
+                        .padding(start = StripCellPadding, end = StripCellPadding, top = 8.dp),
+                ) {
+                    Text("$count", style = MaterialTheme.typography.titleLarge, color = color)
+                    Text(group.label, style = MaterialTheme.typography.labelLarge, color = color, maxLines = 1)
+                    Box(Modifier.padding(top = 6.dp).fillMaxWidth().height(2.dp)
+                        .background(if (selected) colors.primary else Color.Transparent, CircleShape))
+                }
             }
         }
         open?.let { group ->
             val view = groups.getValue(group)
-            Column(Modifier.fillMaxWidth().heightIn(max = maxList).verticalScroll(rememberScrollState())) {
+            Column(Modifier.fillMaxWidth().heightIn(max = maxList).background(colors.surface).verticalScroll(rememberScrollState())) {
                 for (row in view.rows) {
                     Row(
                         Modifier.fillMaxWidth().clickable { openItem(row.bot, row.number) }
@@ -128,7 +158,7 @@ internal fun ActivityStrip(
                     // Only waiting items have a list screen to go on to.
                     Text("ほか ${view.hidden}件", Modifier.fillMaxWidth()
                         .then(if (group == StripGroup.WAITING) Modifier.clickable(onClick = openItems) else Modifier)
-                        .padding(horizontal = OrcaInset, vertical = 12.dp),
+                        .heightIn(min = 48.dp).padding(horizontal = OrcaInset, vertical = 12.dp),
                         style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                 }
             }
