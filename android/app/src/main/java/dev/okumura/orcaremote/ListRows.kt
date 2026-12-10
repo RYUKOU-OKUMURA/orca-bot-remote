@@ -76,7 +76,7 @@ internal fun BotRow(bot: Bot, unread: Boolean, expanded: Boolean, open: () -> Un
                 bot.paused -> "停止中"
                 else -> markdownPreview(bot.lastSaid) ?: bot.specialty
             },
-            subtitleIcon = if (bot.needsYou > 0) R.drawable.ic_pending else R.drawable.ic_activity,
+            subtitleIcon = R.drawable.ic_pending.takeIf { bot.needsYou > 0 },
             subtitleColor = if (bot.needsYou > 0) colors.tertiary else colors.onSurfaceVariant,
             subtitleMaxLines = if (pausedWithPendingItems) Int.MAX_VALUE else 1,
             caption = relativeTime(bot.lastActivityAt, compact = true),
