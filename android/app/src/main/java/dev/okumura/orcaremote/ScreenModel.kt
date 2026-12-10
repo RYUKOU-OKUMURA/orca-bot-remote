@@ -219,3 +219,12 @@ internal fun relativeTime(
         else -> if (compact) "${minutes / 1_440}d" else "${minutes / 1_440}日前"
     }
 }
+
+internal enum class HomeLinkAction { STAY, POP_TO_MAIN, RESET }
+
+/** The home link always lands on the main bot: stay if it is showing, pop back to it if below, else rebuild the stack. */
+internal fun homeLinkAction(mainShowing: Boolean, mainInStack: Boolean): HomeLinkAction = when {
+    mainShowing -> HomeLinkAction.STAY
+    mainInStack -> HomeLinkAction.POP_TO_MAIN
+    else -> HomeLinkAction.RESET
+}

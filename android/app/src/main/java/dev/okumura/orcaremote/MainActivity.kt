@@ -167,6 +167,7 @@ internal fun SharedPreferences.savedConnection(): Connection? =
     Connection.parse(getString("url", "").orEmpty(), getString("token", "").orEmpty())
 
 @Serializable private object SettingsRoute
+@Serializable private data class MainRoute(val connectionVerified: Boolean = false)
 @Serializable private data class HomeRoute(val connectionVerified: Boolean = false)
 @Serializable private data class ChatsRoute(val bot: String, val shareId: String = "")
 @Serializable private data class NewChatRoute(val bot: String, val shareId: String = "")
@@ -220,7 +221,7 @@ private fun RemoteApp(
         nav.navigate(ConversationRoute(bot, chatId, title))
     }
 
-    NavHost(nav, startDestination = if (settingsFirst) SettingsRoute else HomeRoute()) {
+    NavHost(nav, startDestination = if (settingsFirst) SettingsRoute else MainRoute()) {
         composable<SettingsRoute> {
             SettingsScreen(
                 connection,
@@ -231,10 +232,25 @@ private fun RemoteApp(
                 store::updateNotificationPrefs,
             ) {
                 store.save(it)
-                nav.navigate(HomeRoute(connectionVerified = true)) {
+                nav.navigate(MainRoute(connectionVerified = true)) {
                     popUpTo(nav.graph.id)
                 }
             }
+        }
+        composable<MainRoute> { entry ->
+            LaunchedEffect(api) { if (api == null) openSettings() }
+            if (api != null) MainScreen(
+                api, meta, entry.savedStateHandle, openSettings,
+                openBots = { nav.navigate(HomeRoute()) { launchSingleTop = true } },
+                openItem = { itemBot, number -> nav.navigate(ItemRoute(itemBot, number)) },
+                openItems = { nav.navigate(ItemsRoute) },
+                // No readable main-bot chat: the bot list takes this entry's place and shows the saved-settings notice.
+                fallBack = {
+                    nav.navigate(HomeRoute(entry.toRoute<MainRoute>().connectionVerified)) {
+                        popUpTo<MainRoute> { inclusive = true }
+                    }
+                },
+            )
         }
         composable<HomeRoute> { entry ->
             val verified = entry.toRoute<HomeRoute>().connectionVerified
@@ -323,7 +339,7 @@ private fun RemoteApp(
             val itemsEntry = remember(entry) { runCatching { nav.getBackStackEntry<ItemsRoute>() }.getOrNull() }
             val refreshAfterAnswer: () -> Unit = {
                 SecretaryBoardWidgetProvider.requestRefresh(context)
-                nav.getBackStackEntry<HomeRoute>().savedStateHandle[RefreshCounts] = true
+                runCatching { nav.getBackStackEntry<HomeRoute>() }.getOrNull()?.savedStateHandle?.set(RefreshCounts, true)
                 itemsEntry?.savedStateHandle?.set(RefreshItems, true)
             }
             if (api != null) ItemScreen(
@@ -392,11 +408,14 @@ private fun RemoteApp(
             it.getOrNull(0).orEmpty() to it.getOrNull(1)?.toLongOrNull()
         }
         when (screen) {
-            // Whatever is open, show home. The stack is cleared to it; a missing home is recreated as the only entry.
-            "home" -> if (nav.currentBackStackEntry?.destination?.hasRoute<HomeRoute>() != true &&
-                !nav.popBackStack<HomeRoute>(inclusive = false)
-            ) {
-                nav.navigate(HomeRoute()) { popUpTo(nav.graph.id) { inclusive = true } }
+            // Whatever is open, show the main bot. The stack is cleared to it; a missing one is recreated as the only entry.
+            "home" -> when (homeLinkAction(
+                nav.currentBackStackEntry?.destination?.hasRoute<MainRoute>() == true,
+                runCatching { nav.getBackStackEntry<MainRoute>() }.isSuccess,
+            )) {
+                HomeLinkAction.STAY -> Unit
+                HomeLinkAction.POP_TO_MAIN -> nav.popBackStack<MainRoute>(inclusive = false)
+                HomeLinkAction.RESET -> nav.navigate(MainRoute()) { popUpTo(nav.graph.id) { inclusive = true } }
             }
             "summary" -> nav.navigate(SummaryRoute) { launchSingleTop = true }
             "items" -> nav.navigate(ItemsRoute) { launchSingleTop = true }

@@ -235,6 +235,37 @@ private fun LoadError(
     }
 }
 
+/** The start screen: the main bot's conversation. Without a readable one, [fallBack] shows the bot list instead. */
+@Composable
+internal fun MainScreen(
+    api: OrcaApi,
+    meta: ChatMetaStore,
+    destination: androidx.lifecycle.SavedStateHandle,
+    settings: () -> Unit,
+    openBots: () -> Unit,
+    openItem: (String, Long) -> Unit,
+    openItems: () -> Unit,
+    fallBack: () -> Unit,
+) {
+    val chats = liveScreenModel(api, ScreenUpdates.CHATS, "main chats") { api.chats(MainBotName).also { meta.observeChats(MainBotName, it.chats) } }
+    // The chat is fixed once found, so a later list change never swaps the conversation under the user.
+    var chatId by rememberSaveable { mutableStateOf<String?>(null) }
+    val found = chats.data?.let { explainChat(it.chats) }
+    LaunchedEffect(found?.id) { if (chatId == null && found != null) chatId = found.id }
+    LaunchedEffect(chats.data, chats.error) {
+        if (chatId == null && (chats.error != null || (chats.data != null && found == null))) fallBack()
+    }
+    val id = chatId
+    if (id == null) {
+        Page(MainBotName) { modifier -> Box(modifier, contentAlignment = Alignment.Center) { CircularProgressIndicator() } }
+        return
+    }
+    ConversationScreen(
+        api, meta, MainBotName, id, MainBotName, destination, back = null, settings, openItem, openItems,
+        leadingAction = { IconButton(onClick = openBots) { OrcaIcon(R.drawable.ic_bots, "Bot一覧") } },
+    )
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun HomeScreen(
@@ -558,10 +589,11 @@ internal fun ConversationScreen(
     chatId: String,
     title: String,
     destination: androidx.lifecycle.SavedStateHandle,
-    back: () -> Unit,
+    back: (() -> Unit)?,
     settings: () -> Unit,
     openItem: (String, Long) -> Unit = { _, _ -> },
     openItems: () -> Unit = {},
+    leadingAction: @Composable () -> Unit = {},
 ) {
     val resolver = LocalContext.current.applicationContext.contentResolver
     val sender: SendModel<String> = viewModel {
@@ -634,7 +666,8 @@ internal fun ConversationScreen(
         }
     }
     viewing?.let { ImageViewer(it, fetchImage) { viewing = null } }
-    Page(title, back = { if (!sender.sending) back() }, snackbar = snackbar, action = {
+    Page(title, back = back?.let { { if (!sender.sending) it() } }, snackbar = snackbar, action = {
+        leadingAction()
         OrcaTextButton(onClick = {
             model.refresh()
             strip?.refresh()
