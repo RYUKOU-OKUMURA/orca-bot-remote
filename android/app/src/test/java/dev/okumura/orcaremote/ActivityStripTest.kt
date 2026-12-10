@@ -42,6 +42,15 @@ class ActivityStripTest {
     }
 
     @Test
+    fun doneOverTheRowCapReportsTheRest() {
+        val rows = (1L..24L).map { row(it, at(12)) }
+        val done = BoardSnapshot(activity = BoardActivity(done = ActivityGroup(24, rows))).stripGroups(today, zone).getValue(StripGroup.DONE)
+        assertEquals(24, done.count)
+        assertEquals(20, done.rows.size)
+        assertEquals(4, done.hidden)
+    }
+
+    @Test
     fun itemHeadingFollowsTheStatus() {
         assertEquals("判断待ち", itemStatusLabel("needs_you"))
         assertEquals("判断待ち", itemStatusLabel(null))

@@ -30,11 +30,8 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.compose.runtime.LaunchedEffect
-import kotlinx.coroutines.flow.conflate
-import kotlinx.coroutines.flow.drop
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -58,7 +55,7 @@ internal fun BoardSnapshot.stripGroups(today: LocalDate, zone: ZoneId = ZoneId.s
     return buildMap {
         put(StripGroup.WAITING, activity.waiting.view())
         put(StripGroup.WORKING, activity.working.view())
-        if (activity.done != null) put(StripGroup.DONE, StripGroupView(todays.size, todays.take(StripRowCap), 0))
+        if (activity.done != null) put(StripGroup.DONE, StripGroupView(todays.size, todays.take(StripRowCap), (todays.size - StripRowCap).coerceAtLeast(0)))
     }
 }
 
@@ -70,12 +67,9 @@ internal fun rememberStripModel(api: OrcaApi, enabled: Boolean, ready: Boolean):
     if (!enabled) return null
     val model: ScreenModel<BoardSnapshot> = viewModel(key = "activity strip") { ScreenModel { api.board() ?: BoardSnapshot() } }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    LaunchedEffect(ready) { if (ready) model.refresh() }
-    LaunchedEffect(model, lifecycle, api) {
-        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            // The first value is the "everything changed" replay on subscribe; the initial read is above.
-            ForegroundUpdates.forScreen(api.connection, ScreenUpdates.BOARD).drop(1).conflate().collect { model.load(afterCurrent = true) }
-        }
+    // Subscribing replays "everything changed", so each return to the screen also reads once; not before the conversation shows.
+    LaunchedEffect(model, lifecycle, api, ready) {
+        if (ready) lifecycle.collectLiveUpdates(api.connection, ScreenUpdates.BOARD) { model.load(afterCurrent = true) }
     }
     return model
 }

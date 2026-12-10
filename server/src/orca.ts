@@ -139,6 +139,12 @@ const donePageLimit = 5; // ponytail: 250 closed items per bot is enough for 48h
 export const activityRowCap = { waiting: 10, working: 20, done: 100 };
 export const boardSessionLimit = 20;
 
+// Result lines come from Markdown: drop emphasis, code ticks and line-leading heading/bullet marks.
+function plain(value: unknown) {
+  return typeof value === 'string'
+    ? value.replace(/\*\*|__|`/g, '').replace(/^\s*(#+|[-*+]|\d+\.)\s+/gm, '') : value;
+}
+
 function label(value: unknown, limit = 80) {
   if (typeof value !== 'string') return '';
   const line = value.replace(/[\s\p{Cc}]+/gu, ' ').trimStart();
@@ -374,7 +380,7 @@ export function createOrca(orcaBin: string, summaryId: string | undefined, signa
         'bot', 'item', 'show', `--id=${uid}`, ...(cursor ? ['--after', cursor] : []));
       for (const event of page.events) {
         if (event.kind === 'commented' && event.actor?.kind === 'bot' && typeof event.data.text === 'string') {
-          text = label(event.data.text, 100) || text;
+          text = label(plain(event.data.text), 100) || text;
         }
       }
       if (!page.nextCursor) break;
@@ -388,7 +394,7 @@ export function createOrca(orcaBin: string, summaryId: string | undefined, signa
   }
 
   async function itemResult(item: Item) {
-    return label(item.closeNote, 100) || (await lastBotComment(item.uid, item.lastEventId).catch(() => null));
+    return label(plain(item.closeNote), 100) || (await lastBotComment(item.uid, item.lastEventId).catch(() => null));
   }
 
   function sessionsFor(bot: Bot, work: ActiveWork | undefined) {

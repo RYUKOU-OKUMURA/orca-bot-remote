@@ -191,7 +191,7 @@ test('秘書ボードはボット・稼働中セッション・全ページの�
   const now = Date.now();
   writeFileSync(bin + '.done-result', JSON.stringify({ items: [
     { uid: 'done-3', number: 3, title: '古い', status: 'done', closedAt: now - 49 * 3600_000, closeNote: '古い結果' },
-    { uid: 'done-4', number: 4, title: '終わった', status: 'done', closedAt: now - 1000, closeNote: '結果\n二行目', doneMeans: '目標' },
+    { uid: 'done-4', number: 4, title: '終わった', status: 'done', closedAt: now - 1000, closeNote: '**結果**\n- 二行目 `x`', doneMeans: '目標' },
     { uid: 'done-8', number: 8, title: '直近', status: 'done', closedAt: now, doneMeans: '目標だけ', chat: { id: 'chat-8' }, lastEventId: 'e3' },
     { uid: 'done-5', number: 5, title: '記録なし', status: 'done', closedAt: now - 2000, doneMeans: '目標だけ' },
     { uid: 'done-9', number: 9, title: '時刻なし', status: 'done' }
@@ -200,7 +200,7 @@ test('秘書ボードはボット・稼働中セッション・全ページの�
   const before = Date.now();
   const { updatedAt, bots, sessions, tasks, activity } = await get('/api/board');
   assert.deepEqual(activity.done.rows.map(row => [row.number, row.result, row.chatId]),
-    [[8, '最後の コメント', 'chat-8'], [4, '結果 二行目', null], [5, null, null]]);
+    [[8, '最後の コメント', 'chat-8'], [4, '結果 二行目 x', null], [5, null, null]]);
   assert.equal(activity.done.count, 3);
   assert.deepEqual([activity.waiting.count, activity.working.count], [2, 1]);
   assert.equal(activity.done.rows[0].bot, main.bot);
