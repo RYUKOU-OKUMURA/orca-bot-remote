@@ -630,9 +630,8 @@ internal fun ConversationScreen(
             meta.markRead(bot, chatId, snapshot.requestedAt)
         }
     }
-    LaunchedEffect(model.error, model.data == null) {
-        if (model.data == null && model.error == ApiError.NOT_FOUND) historyNotFound()
-    }
+    // Also after the history was shown once: the chat may have been deleted since.
+    LaunchedEffect(model.error) { if (model.error == ApiError.NOT_FOUND) historyNotFound() }
     val today = rememberToday()
     val commands: ScreenModel<ChatCommands> = viewModel(key = "commands/$chatId") { ScreenModel { api.commands(bot, chatId) } }
     val ready = model.data != null

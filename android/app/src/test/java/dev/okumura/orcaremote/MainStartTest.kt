@@ -33,4 +33,10 @@ class MainStartTest {
         assertEquals(ChatOpenAction.PUSH, chatOpenAction(MainBotName, "h", "h", false))
         assertEquals(ChatOpenAction.PUSH, chatOpenAction(MainBotName, "h", null, true))
     }
+
+    @Test fun unchosenMainChatIsResolvedFromTheList() = kotlinx.coroutines.runBlocking {
+        assertEquals("h", resolveMainChatId(null) { listOf(chat("a", false), chat("h", true)) })
+        assertEquals("kept", resolveMainChatId("kept") { error("not asked") })
+        assertEquals(null, resolveMainChatId(null) { error("offline") })
+    }
 }

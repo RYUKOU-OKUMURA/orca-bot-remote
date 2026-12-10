@@ -22,6 +22,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
@@ -218,11 +219,22 @@ private fun RemoteApp(
     }
     val openSettings = { nav.navigate(SettingsRoute) { launchSingleTop = true } }
     val back: () -> Unit = { nav.navigateUp() }
-    val openConversation = { bot: String, chatId: String, title: String ->
+    val scope = rememberCoroutineScope()
+    // Right after a cold start the main screen may not have chosen its chat yet: ask the server which one it will pick.
+    suspend fun chatAction(bot: String, chatId: String): ChatOpenAction {
         val main = runCatching { nav.getBackStackEntry<MainRoute>() }.getOrNull()
-        when (chatOpenAction(bot, chatId, main?.savedStateHandle?.get<String>(MainChatKey), main != null)) {
-            ChatOpenAction.POP_TO_MAIN -> nav.popBackStack<MainRoute>(inclusive = false)
-            ChatOpenAction.PUSH -> nav.navigate(ConversationRoute(bot, chatId, title)) { launchSingleTop = true }
+        val saved = main?.savedStateHandle?.get<String>(MainChatKey)
+        val mainChatId = if (main != null && bot == MainBotName && api != null) {
+            resolveMainChatId(saved) { api.chats(MainBotName).chats }
+        } else saved
+        return chatOpenAction(bot, chatId, mainChatId, main != null)
+    }
+    val openConversation = { bot: String, chatId: String, title: String ->
+        scope.launch {
+            when (chatAction(bot, chatId)) {
+                ChatOpenAction.POP_TO_MAIN -> nav.popBackStack<MainRoute>(inclusive = false)
+                ChatOpenAction.PUSH -> nav.navigate(ConversationRoute(bot, chatId, title)) { launchSingleTop = true }
+            }
         }
         Unit
     }
@@ -253,9 +265,12 @@ private fun RemoteApp(
                 openItem = { itemBot, number -> nav.navigate(ItemRoute(itemBot, number)) },
                 openItems = { nav.navigate(ItemsRoute) },
                 // No readable main-bot chat: the bot list takes this entry's place and shows the saved-settings notice.
+                // Only while this screen is on top: a late answer must not pop away what opened over it.
                 fallBack = {
-                    nav.navigate(HomeRoute(entry.toRoute<MainRoute>().connectionVerified)) {
-                        popUpTo<MainRoute> { inclusive = true }
+                    if (nav.currentBackStackEntry == entry) {
+                        nav.navigate(HomeRoute(entry.toRoute<MainRoute>().connectionVerified)) {
+                            popUpTo<MainRoute> { inclusive = true }
+                        }
                     }
                 },
             )
@@ -285,10 +300,11 @@ private fun RemoteApp(
             if (api != null) QuickMemoScreen(api, meta, entry.savedStateHandle, entry.toRoute<QuickMemoRoute>(), back, openSettings,
                 { nav.navigate(TasksRoute) { launchSingleTop = true } }) { bot, chatId ->
                 // The main bot's own conversation is the screen below: go back to it instead of stacking it again.
-                val main = runCatching { nav.getBackStackEntry<MainRoute>() }.getOrNull()
-                if (chatOpenAction(bot, chatId, main?.savedStateHandle?.get<String>(MainChatKey), main != null) == ChatOpenAction.POP_TO_MAIN) {
-                    nav.popBackStack<MainRoute>(inclusive = false)
-                } else nav.navigate(ConversationRoute(bot, chatId, bot)) { popUpTo<QuickMemoRoute> { inclusive = true } }
+                scope.launch {
+                    if (chatAction(bot, chatId) == ChatOpenAction.POP_TO_MAIN) {
+                        nav.popBackStack<MainRoute>(inclusive = false)
+                    } else nav.navigate(ConversationRoute(bot, chatId, bot)) { popUpTo<QuickMemoRoute> { inclusive = true } }
+                }
             }
         }
         composable<ShareRoute> { entry ->
