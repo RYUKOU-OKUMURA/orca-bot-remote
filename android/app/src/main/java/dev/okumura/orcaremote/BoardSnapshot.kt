@@ -13,7 +13,8 @@ internal data class BoardSnapshot(
     val bots: List<Bot> = emptyList(),
     val sessions: List<BoardSession> = emptyList(),
     val tasks: List<BoardTask> = emptyList(),
-    val done: List<BoardDone> = emptyList(),
+    // null: the server predates the activity strip.
+    val activity: BoardActivity? = null,
     // null: the server could not read tasks.json.
     val memoTasks: List<MemoTask>? = emptyList(),
 )
@@ -28,14 +29,26 @@ internal data class BoardSession(
 @Serializable
 internal data class BoardTask(
     val bot: String, val avatar: String? = null, val number: Long = 0, val title: String = "", val status: String = "",
-    val chatId: String? = null, val result: String? = null,
+    val chatId: String? = null,
 )
 
-/** An item closed within the last 48 hours; [closedAt] is epoch milliseconds. */
+/** Counted by the server before the board's row cap; [rows] are the newest [count] capped per group. */
 @Serializable
-internal data class BoardDone(
+internal data class BoardActivity(
+    val waiting: ActivityGroup = ActivityGroup(),
+    val working: ActivityGroup = ActivityGroup(),
+    // null: the closed list could not be read, which is not the same as none.
+    val done: ActivityGroup? = null,
+)
+
+@Serializable
+internal data class ActivityGroup(val count: Int = 0, val rows: List<ActivityRow> = emptyList())
+
+/** A waiting, running or closed item; [closedAt] is epoch milliseconds for closed ones. */
+@Serializable
+internal data class ActivityRow(
     val bot: String, val avatar: String? = null, val number: Long = 0, val title: String = "",
-    val chatId: String? = null, val closedAt: Long = 0, val result: String? = null,
+    val result: String? = null, val closedAt: Long = 0,
 )
 
 private fun segment(value: String) = URLEncoder.encode(value, "UTF-8").replace("+", "%20")

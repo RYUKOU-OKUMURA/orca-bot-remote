@@ -154,6 +154,16 @@ internal suspend fun Lifecycle.collectLiveUpdates(connection: Connection, update
     }
 }
 
+/** The item screen's heading follows the item's state; before it loads it is the approval card's. */
+internal fun itemStatusLabel(status: String?) = when (status) {
+    "in_progress" -> "進行中"
+    "waiting" -> "待機中"
+    "planned" -> "予定"
+    "done" -> "完了"
+    "canceled" -> "中止"
+    else -> "判断待ち"
+}
+
 internal fun canAnswerItem(status: String?, error: ApiError?) =
     status == "needs_you" && when (error) {
         null, ApiError.CONNECTION, ApiError.TIMEOUT, ApiError.ORCA, ApiError.RESPONSE -> true
@@ -551,8 +561,7 @@ internal fun ConversationScreen(
     back: () -> Unit,
     settings: () -> Unit,
     openItem: (String, Long) -> Unit = { _, _ -> },
-    openChat: (String, String) -> Unit = { _, _ -> },
-    openChats: (String) -> Unit = {},
+    openItems: () -> Unit = {},
 ) {
     val resolver = LocalContext.current.applicationContext.contentResolver
     val sender: SendModel<String> = viewModel {
@@ -576,10 +585,10 @@ internal fun ConversationScreen(
             meta.markRead(bot, chatId, snapshot.requestedAt)
         }
     }
-    val strip = if (bot == MainBotName) liveScreenModel(api, ScreenUpdates.BOARD, "activity strip") { api.board() } else null
     val today = rememberToday()
     val commands: ScreenModel<ChatCommands> = viewModel(key = "commands") { ScreenModel { api.commands(bot, chatId) } }
     val ready = model.data != null
+    val strip = rememberStripModel(api, bot == MainBotName, ready)
     LaunchedEffect(ready) { if (ready) commands.refresh() }
     val catalog = commands.data.takeIf { commands.error == null }
     val snackbar = remember { SnackbarHostState() }
@@ -628,11 +637,12 @@ internal fun ConversationScreen(
     Page(title, back = { if (!sender.sending) back() }, snackbar = snackbar, action = {
         OrcaTextButton(onClick = {
             model.refresh()
+            strip?.refresh()
             if (ready) commands.refresh(afterCurrent = true)
         }, enabled = !model.loading) { Text("更新") }
     }) { modifier ->
         Column(modifier.imePadding()) {
-            strip?.data?.let { ActivityStrip(it, today, openItem, openChat, openChats) }
+            strip?.data?.let { ActivityStrip(it, today, openItem, openItems) }
             DataContent(Modifier.weight(1f).fillMaxWidth(), model, settings, keepDataOnError = true) { (result, _) ->
                 if (result.entries.isEmpty() && sender.sentMessages.isEmpty() && pending == null) {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -937,7 +947,7 @@ internal fun ItemScreen(
         }
     }
     BackHandler(sender.sending) {}
-    Page("判断待ち", back = { if (!sender.sending) back() }, action = { RefreshAction(model) }) { modifier ->
+    Page(itemStatusLabel(model.data?.status), back = { if (!sender.sending) back() }, action = { RefreshAction(model) }) { modifier ->
         DetailContent(modifier.imePadding()) {
             val item = model.data
             val error = model.error
@@ -952,7 +962,7 @@ internal fun ItemScreen(
                 val question = item.question
                 if (question == null) {
                     Text(item.title, style = MaterialTheme.typography.headlineSmall)
-                    Text("質問はありません")
+                    item.result?.let { Text(it, style = MaterialTheme.typography.bodyLarge) }
                 } else {
                     val enabled = canAnswer && !sender.sending && sender.result == null
                     val choose = { text: String ->

@@ -94,7 +94,7 @@ class ApiTest {
 
         assertEquals(PendingItem("メインBot", 7, "公開時間", "needs_you", "chat-1"), result.items.single())
         assertEquals(
-            ItemDetail("メインBot", 7, "公開時間", "needs_you", "chat-1", Question("いつ公開しますか？", listOf("今日", "明日"))),
+            ItemDetail("メインBot", 7, "公開時間", "needs_you", "chat-1", question = Question("いつ公開しますか？", listOf("今日", "明日"))),
             item,
         )
     }

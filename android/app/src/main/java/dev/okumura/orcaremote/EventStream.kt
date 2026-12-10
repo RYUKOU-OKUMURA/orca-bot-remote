@@ -70,7 +70,7 @@ internal enum class ScreenUpdates {
         ITEMS -> change.items
         SUMMARY -> change.summary
         TASKS -> change.memoTasks
-        BOARD -> change.board || change.bots
+        BOARD -> change.board
     }
 }
 

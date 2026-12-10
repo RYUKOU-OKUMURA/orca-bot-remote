@@ -305,8 +305,7 @@ private fun RemoteApp(
             if (api != null) ConversationScreen(
                 api, meta, bot, chatId, title, entry.savedStateHandle, back, openSettings,
                 { itemBot, number -> nav.navigate(ItemRoute(itemBot, number)) },
-                { chatBot, id -> openConversation(chatBot, id, chatBot) },
-                { chatBot -> nav.navigate(ChatsRoute(chatBot)) },
+                { nav.navigate(ItemsRoute) },
             )
         }
         composable<ItemsRoute> { entry ->

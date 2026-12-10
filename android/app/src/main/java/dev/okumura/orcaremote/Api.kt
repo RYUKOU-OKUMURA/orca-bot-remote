@@ -112,6 +112,8 @@ data class ItemDetail(
     val title: String,
     val status: String,
     val chatId: String? = null,
+    /** Close note or the bot's last comment; null when the server or the item has none. */
+    val result: String? = null,
     val question: Question? = null,
 )
 
