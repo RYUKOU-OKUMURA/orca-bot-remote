@@ -103,7 +103,10 @@ type Item = {
 };
 type Event = {
   id: string;
-  data: { text?: string; ask?: { context?: string; questions: { prompt?: string; options: { label: string }[]; recommended?: number }[] } };
+  data: {
+    text?: string;
+    ask?: { context?: unknown; questions: { prompt?: unknown; options: { label: string; detail?: unknown }[]; recommended?: unknown }[] };
+  };
 };
 type Run = {
   trigger: string; status: string; scheduledFor: number; chatSessionId?: string;
@@ -538,7 +541,8 @@ export function createOrca(orcaBin: string, summaryId: string | undefined, signa
       const lists = await Promise.all((await listBots()).map(async bot =>
         (await needsYou(bot)).map(item => ({
           bot: bot.name, number: item.number, title: item.title, status: item.status,
-          chatId: item.chat?.id ?? null, lastActivityAt: item.lastActivityAt ?? null
+          chatId: item.chat?.id ?? null, lastActivityAt: item.lastActivityAt ?? null,
+          questionId: item.question?.eventId ?? null
         }))
       ));
       return lists.flat().sort(newestFirst);
@@ -552,7 +556,8 @@ export function createOrca(orcaBin: string, summaryId: string | undefined, signa
       const { item } = page;
 
       let question: {
-        text: string; options: string[]; prompt: string | null; reason: string | null; recommended: number | null;
+        eventId: string; text: string; options: string[]; reason: string | null;
+        questions: { prompt: string; options: { label: string; detail: string | null }[]; recommended: number | null }[];
       } | null = null;
       if (item.question) {
         const eventId = item.question.eventId;
@@ -561,16 +566,21 @@ export function createOrca(orcaBin: string, summaryId: string | undefined, signa
           if (event) {
             if (typeof event.data.text === 'string') {
               const ask = event.data.ask;
-              const only = ask?.questions.length === 1 ? ask.questions[0] : undefined;
-              const recommended = only?.recommended;
+              const questions = (ask?.questions ?? []).map(q => ({
+                prompt: typeof q.prompt === 'string' ? q.prompt.trim() : '',
+                options: q.options.map(option => ({
+                  label: option.label, detail: typeof option.detail === 'string' && option.detail.trim() ? option.detail.trim() : null
+                })),
+                recommended: Number.isInteger(q.recommended) && (q.recommended as number) >= 0 && (q.recommended as number) < q.options.length
+                  ? q.recommended as number : null
+              }));
               question = {
+                eventId,
                 text: event.data.text,
-                options: ask?.questions.flatMap(q => q.options.map(option => option.label)) ?? [],
-                // The one-line question and the reason are shown apart; the full text stays for older clients.
-                prompt: ask?.questions.map(q => q.prompt).filter(Boolean).join('\n') || null,
-                reason: ask?.context?.trim() || null,
-                recommended: Number.isInteger(recommended) && recommended! >= 0 && recommended! < only!.options.length
-                  ? recommended! : null
+                // Flat labels stay for clients that predate the per-question list.
+                options: questions.flatMap(q => q.options.map(option => option.label)),
+                reason: typeof ask?.context === 'string' && ask.context.trim() ? ask.context.trim() : null,
+                questions
               };
             }
             break;

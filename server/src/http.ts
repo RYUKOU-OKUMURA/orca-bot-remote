@@ -341,6 +341,10 @@ export function createApi({ orcaBin, digest, summaryId, write = createOrcaWrite(
       if (answer && text !== null && text.length > maxAnswerLength) {
         return send(400, { error: 'bad_request', message: '判断待ちへの回答は前後の空白を含め、8000 UTF-16 コード単位以内で指定してください。' });
       }
+      const questionId = answer ? body.questionId : undefined;
+      if (questionId !== undefined && (typeof questionId !== 'string' || !questionId || questionId.length > 128)) {
+        throw new BadInput(invalidText);
+      }
       const choice = posting && chats
         ? { agent: agentChoice(body.agent), model: modelChoice(body.model), effort: modelChoice(body.effort) } : undefined;
       const name = decode((chats ?? action ?? itemRoute ?? botOptions)![1]);
@@ -432,6 +436,10 @@ export function createApi({ orcaBin, digest, summaryId, write = createOrcaWrite(
           if (!target) return send(404, notFound);
           if (target.page.item.status !== 'needs_you') {
             return send(409, { error: 'conflict', message: 'この項目は判断待ちではありません。' });
+          }
+          // The answer was written for the question the app showed; a newer question needs a fresh look.
+          if (questionId !== undefined && questionId !== (target.page.item.question?.eventId ?? null)) {
+            return send(409, { error: 'conflict', message: '質問が更新されました。' });
           }
           signal.throwIfAborted();
           if (performance.now() >= deadline) throw new OrcaWriteError('orca_failed');

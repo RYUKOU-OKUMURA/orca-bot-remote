@@ -642,9 +642,9 @@ test('limit は 1〜100 に丸め、整数以外は既定値を使う', async t 
 test('判断待ちは全 Bot を集約して新しい順で返す', async t => {
   const get = await openApi(t);
   assert.deepEqual(await get('/api/items'), { items: [
-    { bot: '専門Bot', number: 2, title: '確認', status: 'needs_you', chatId: null, lastActivityAt: 200 },
-    { bot: 'メインBot', number: 7, title: '判断待ち', status: 'needs_you', chatId: 'chat-7', lastActivityAt: 100 },
-    { bot: 'メインBot', number: 6, title: 'メモ', status: 'needs_you', chatId: null, lastActivityAt: null }
+    { bot: '専門Bot', number: 2, title: '確認', status: 'needs_you', chatId: null, lastActivityAt: 200, questionId: null },
+    { bot: 'メインBot', number: 7, title: '判断待ち', status: 'needs_you', chatId: 'chat-7', lastActivityAt: 100, questionId: null },
+    { bot: 'メインBot', number: 6, title: 'メモ', status: 'needs_you', chatId: null, lastActivityAt: null, questionId: null }
   ] });
 });
 
@@ -653,13 +653,45 @@ test('判断待ちの詳細は現在の質問イベントから本文と選択�
   assert.deepEqual(await get(`/api/items/${bot}/7`), {
     bot: 'メインBot', number: 7, title: '判断待ち', status: 'needs_you', chatId: 'chat-7',
     question: {
-      text: 'どちらにしますか？', options: ['進める', '保留'],
-      prompt: 'どちらにしますか？', reason: '理由です', recommended: 0
+      eventId: 'e51', text: 'どちらにしますか？', options: ['進める', '保留'], reason: '理由です',
+      questions: [{
+        prompt: 'どちらにしますか？', recommended: 0,
+        options: [{ label: '進める', detail: null }, { label: '保留', detail: '追加情報' }]
+      }]
     }
   });
   assert.deepEqual(await get(`/api/items/${bot}/1`), {
     bot: 'メインBot', number: 1, title: '完了済み', status: 'done', chatId: null, question: null
   });
+});
+
+async function askQuestion(t: TestContext, ask: unknown) {
+  const { bin } = recordOrcaCalls(t);
+  writeFileSync(bin + '.ask-result', JSON.stringify({ item: { number: 7 }, events: [
+    { id: 'e51', kind: 'commented', data: { text: '全文', ask } }
+  ] }));
+  const get = await openApi(t, undefined, bin);
+  return (await get(`/api/items/${bot}/7`)).question;
+}
+
+test('複数の質問は質問ごとに選択肢とおすすめを返し、範囲外のおすすめと文字列でない context は捨てる', async t => {
+  const question = await askQuestion(t, {
+    context: { not: 'string' },
+    questions: [
+      { prompt: ' 公開する？ ', options: [{ label: 'はい' }, { label: 'いいえ' }], recommended: 1 },
+      { prompt: '通知する？', options: [{ label: 'はい' }], recommended: 5 },
+      { options: [{ label: 'x' }], recommended: -1 }
+    ]
+  });
+  assert.equal(question.reason, null);
+  assert.deepEqual(question.questions.map((q: { prompt: string; recommended: number | null }) => [q.prompt, q.recommended]),
+    [['公開する？', 1], ['通知する？', null], ['', null]]);
+  assert.deepEqual(question.options, ['はい', 'いいえ', 'はい', 'x']);
+});
+
+test('ask が無い質問は context も質問の配列も持たない', async t => {
+  const question = await askQuestion(t, undefined);
+  assert.deepEqual(question, { eventId: 'e51', text: '全文', options: [], reason: null, questions: [] });
 });
 
 test('まとめは直近の完了済み定期実行を返す', async t => {
@@ -1107,6 +1139,17 @@ test('判断待ちへの回答は前後の空白を含めて最大8000 UTF-16コ
   assert.equal((await response.json()).error, 'bad_request');
   assert.equal((await post(answer, JSON.stringify({ text }))).status, 200);
   assert.deepEqual(calls, [['answer', 'uid-7', text]]);
+});
+
+test('回答は表示した質問のイベントIDが現在の質問と違えば409で拒否する', async t => {
+  const calls: string[][] = [];
+  const post = await writeApi(t, fakeWrite(calls));
+  const stale = await post(answer, JSON.stringify({ text: '進める', questionId: 'e50' }));
+  assert.equal(stale.status, 409);
+  assert.deepEqual(calls, []);
+  assert.equal((await post(answer, JSON.stringify({ text: '進める', questionId: 'e51' }))).status, 200);
+  assert.equal((await post(answer, JSON.stringify({ text: '進める', questionId: 5 }))).status, 400);
+  assert.deepEqual(calls, [['answer', 'uid-7', '進める']]);
 });
 
 async function waitForAnswerLookups(t: TestContext, cliCalls: () => string[], count: number) {
