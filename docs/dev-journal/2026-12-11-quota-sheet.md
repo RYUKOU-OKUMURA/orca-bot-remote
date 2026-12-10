@@ -41,3 +41,10 @@ topic: エージェントの利用枠（クォータ）表示（PR-G）
 - 判定は request_changes（必須1件）。`QuotaSheet.kt:71-80` の10秒更新にライフサイクル条件がなく、シートを開いたまま裏に回すと `/api/quota` と `orca account list` が10秒ごとに続く。既存画面と同じ `repeatOnLifecycle(STARTED)` で包めば直る。
 - 推奨1件: `quota.ts:59` が status error を捨てるため、Orca が前回の値を保持している間（通常30分、レート制限時は24時間）、デスクトップに出ている提供元がスマホから消える。小4件（例: Z.ai の monthly はデスクトップでは MCP 枠なのに「月」と出る）。
 - アプリの動作確認は、エミュレーターが他の作業者と共用の可能性があるため APK を入れ替えず、コード読みと既存スクショで判断した。
+
+## 独立レビュー（2人とも request_changes）を受けた直し
+
+- 使用/残りの設定: 現行Orcaは設定を `profile-state.db`（SQLite）に書き、旧 `orca-data.json` は更新されない。`.authority` が `sqlite` のときは読み取り専用の `/usr/bin/sqlite3`（2秒で打ち切り、launchdのPATHでも使える）で ui 行を読み、それ以外は旧JSON、読めなければ used。全体も2.5秒で used に落とし、固まった読み取りに応答を巻き込ませない。置き場所は Application Support/orca 配下で、サーバーが既に読んでいる場所。orca CLI には設定を出すコマンドが無かった。
+- シートの10秒更新を `repeatOnLifecycle(STARTED)` で包み、裏に回ると止める。残り時間は取得のたびに現在時刻を進め、同じ応答でも動く。
+- `status: error` でも Orca が前回の値を持つ間はデスクトップ同様に出す（Codex のサインインし直しだけ除く）。長さ不明（0分）のバケットは windowName（Limit Remaining を除く）で残す。Z.ai の月間は MCP、Cursor の全体枠は Plan、グループの無い枠はその名前。
+- 開いたシートが画面の切り替わり（読み込み中→会話）で閉じないよう、シートは MainScreen で1つ持つ。残りの設定のときは「残り」を添えて方向を分かるようにした。

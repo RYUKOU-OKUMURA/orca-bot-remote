@@ -10,6 +10,8 @@ class QuotaSheetTest {
         assertEquals("月", windowLabel(43200, null))
         assertEquals("Gemini 週", windowLabel(10080, "Gemini"))
         assertEquals("90分", windowLabel(90, null))
+        assertEquals("MCP", windowLabel(43200, null, "MCP"))
+        assertEquals("Gemini Daily", windowLabel(0, "Gemini", "Daily"))
     }
 
     @Test fun remainingTimeUsesTheLargestTwoUnits() {

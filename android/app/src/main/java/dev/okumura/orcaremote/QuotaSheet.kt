@@ -20,6 +20,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -30,14 +31,17 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 
 private val Healthy = Color(0xFF10B981)
 private val Warning = Color(0xFFEAB308)
 
-internal fun windowLabel(minutes: Int, group: String?): String {
-    val span = when (minutes) {
+internal fun windowLabel(minutes: Int, group: String?, label: String? = null): String {
+    val span = label ?: when (minutes) {
         300 -> "5時間"
         10080 -> "週"
         43200 -> "月"
@@ -67,16 +71,23 @@ internal fun usageLevel(usedPercent: Int) = when {
 @Composable
 internal fun QuotaSheet(api: OrcaApi, close: () -> Unit) {
     var quota by remember { mutableStateOf<Quota?>(null) }
-    // Orca refreshes about every 10 seconds, so the open sheet does too; a failed read keeps the last values.
-    LaunchedEffect(api) {
-        while (true) {
-            try {
-                quota = api.quota()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
+    // The remaining time counts down from the reset time here, so it moves even when the answer is unchanged.
+    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    // Orca refreshes about every 10 seconds, so the open sheet does too, but only while the app is on screen;
+    // a failed read keeps the last values.
+    LaunchedEffect(api, lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                try {
+                    quota = api.quota()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                }
+                now = System.currentTimeMillis()
+                delay(10_000)
             }
-            delay(10_000)
         }
     }
     ModalBottomSheet(onDismissRequest = close, containerColor = MaterialTheme.colorScheme.surface) {
@@ -90,7 +101,6 @@ internal fun QuotaSheet(api: OrcaApi, close: () -> Unit) {
             } else data.providers.forEach { provider ->
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(provider.name, fontWeight = FontWeight.SemiBold)
-                    val now = System.currentTimeMillis()
                     provider.windows.forEach { QuotaRow(it, data.display == "left", now) }
                 }
             }
@@ -106,14 +116,14 @@ private fun QuotaRow(window: QuotaWindow, left: Boolean, now: Long) {
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(
-                windowLabel(window.minutes, window.group), Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                windowLabel(window.minutes, window.group, window.label), Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
                 color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium,
             )
             window.resetsAt?.let {
                 Text(untilReset(it, now), color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
                 Box(Modifier.width(12.dp))
             }
-            Text("$shown%", fontWeight = FontWeight.SemiBold, color = tint)
+            Text(if (left) "$shown% 残り" else "$shown%", fontWeight = FontWeight.SemiBold, color = tint)
         }
         Box(Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)).background(colors.outlineVariant)) {
             Box(Modifier.fillMaxWidth(shown / 100f).height(6.dp).background(tint))
@@ -121,10 +131,8 @@ private fun QuotaRow(window: QuotaWindow, left: Boolean, now: Long) {
     }
 }
 
-/** The top-bar button that opens the quota sheet. */
+/** The top-bar button that opens the quota sheet (the sheet itself lives in the screen, so it outlives a layout switch). */
 @Composable
-internal fun QuotaButton(api: OrcaApi) {
-    var open by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
-    IconButton(onClick = { open = true }) { OrcaIcon(R.drawable.ic_quota, "利用枠") }
-    if (open) QuotaSheet(api) { open = false }
+internal fun QuotaButton(open: () -> Unit) {
+    IconButton(onClick = open) { OrcaIcon(R.drawable.ic_quota, "利用枠") }
 }

@@ -177,7 +177,7 @@ data class Quota(val display: String = "used", val providers: List<QuotaProvider
 data class QuotaProvider(val id: String, val name: String, val plan: String? = null, val windows: List<QuotaWindow>)
 
 @Serializable
-data class QuotaWindow(val group: String? = null, val minutes: Int, val usedPercent: Int, val resetsAt: Long? = null)
+data class QuotaWindow(val group: String? = null, val label: String? = null, val minutes: Int, val usedPercent: Int, val resetsAt: Long? = null)
 
 @Serializable
 data class Summary(val runAt: Long? = null, val content: String, val bot: String, val chatId: String? = null)
