@@ -228,3 +228,9 @@ internal fun homeLinkAction(mainShowing: Boolean, mainInStack: Boolean): HomeLin
     mainInStack -> HomeLinkAction.POP_TO_MAIN
     else -> HomeLinkAction.RESET
 }
+
+internal enum class ChatOpenAction { POP_TO_MAIN, PUSH }
+
+/** The main bot's start-screen conversation is never stacked a second time; any other chat opens as usual. */
+internal fun chatOpenAction(bot: String, chatId: String, mainChatId: String?, mainInStack: Boolean): ChatOpenAction =
+    if (mainInStack && bot == MainBotName && chatId == mainChatId) ChatOpenAction.POP_TO_MAIN else ChatOpenAction.PUSH

@@ -178,6 +178,7 @@ internal fun SharedPreferences.savedConnection(): Connection? =
 @Serializable private object SummaryRoute
 @Serializable private object TasksRoute
 
+internal const val MainChatKey = "mainChatId"
 private const val RefreshCounts = "refreshCounts"
 private const val RefreshChats = "refreshChats"
 private const val RefreshItems = "refreshItems"
@@ -218,8 +219,15 @@ private fun RemoteApp(
     val openSettings = { nav.navigate(SettingsRoute) { launchSingleTop = true } }
     val back: () -> Unit = { nav.navigateUp() }
     val openConversation = { bot: String, chatId: String, title: String ->
-        nav.navigate(ConversationRoute(bot, chatId, title))
+        val main = runCatching { nav.getBackStackEntry<MainRoute>() }.getOrNull()
+        when (chatOpenAction(bot, chatId, main?.savedStateHandle?.get<String>(MainChatKey), main != null)) {
+            ChatOpenAction.POP_TO_MAIN -> nav.popBackStack<MainRoute>(inclusive = false)
+            ChatOpenAction.PUSH -> nav.navigate(ConversationRoute(bot, chatId, title)) { launchSingleTop = true }
+        }
+        Unit
     }
+
+    if (api != null) RequestNotificationPermission(store)
 
     NavHost(nav, startDestination = if (settingsFirst) SettingsRoute else MainRoute()) {
         composable<SettingsRoute> {
@@ -240,7 +248,7 @@ private fun RemoteApp(
         composable<MainRoute> { entry ->
             LaunchedEffect(api) { if (api == null) openSettings() }
             if (api != null) MainScreen(
-                api, meta, entry.savedStateHandle, openSettings,
+                api, meta, entry.savedStateHandle, currentEntry == entry, openSettings,
                 openBots = { nav.navigate(HomeRoute()) { launchSingleTop = true } },
                 openItem = { itemBot, number -> nav.navigate(ItemRoute(itemBot, number)) },
                 openItems = { nav.navigate(ItemsRoute) },
@@ -258,7 +266,6 @@ private fun RemoteApp(
             val refreshCounts by entry.savedStateHandle.getStateFlow(RefreshCounts, false).collectAsState()
             LaunchedEffect(api) { if (api == null) openSettings() }
             if (api != null) {
-                RequestNotificationPermission(store)
                 HomeScreen(
                     api,
                     meta, showSuccess,
@@ -277,7 +284,11 @@ private fun RemoteApp(
         composable<QuickMemoRoute> { entry ->
             if (api != null) QuickMemoScreen(api, meta, entry.savedStateHandle, entry.toRoute<QuickMemoRoute>(), back, openSettings,
                 { nav.navigate(TasksRoute) { launchSingleTop = true } }) { bot, chatId ->
-                nav.navigate(ConversationRoute(bot, chatId, bot)) { popUpTo<QuickMemoRoute> { inclusive = true } }
+                // The main bot's own conversation is the screen below: go back to it instead of stacking it again.
+                val main = runCatching { nav.getBackStackEntry<MainRoute>() }.getOrNull()
+                if (chatOpenAction(bot, chatId, main?.savedStateHandle?.get<String>(MainChatKey), main != null) == ChatOpenAction.POP_TO_MAIN) {
+                    nav.popBackStack<MainRoute>(inclusive = false)
+                } else nav.navigate(ConversationRoute(bot, chatId, bot)) { popUpTo<QuickMemoRoute> { inclusive = true } }
             }
         }
         composable<ShareRoute> { entry ->
@@ -422,7 +433,7 @@ private fun RemoteApp(
             "tasks" -> nav.navigate(TasksRoute) { launchSingleTop = true }
             "chats" -> if (bot.isNotBlank()) nav.navigate(ChatsRoute(bot)) { launchSingleTop = true }
             "chat" -> uri.pathSegments.getOrNull(1)?.takeIf { it.isNotBlank() && bot.isNotBlank() }?.let {
-                nav.navigate(ConversationRoute(bot, it, bot)) { launchSingleTop = true }
+                openConversation(bot, it, bot)
             }
             "item" -> if (bot.isNotBlank() && number != null && number > 0) {
                 val route = ItemRoute(bot, number)

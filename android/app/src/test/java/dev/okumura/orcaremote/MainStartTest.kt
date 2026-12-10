@@ -20,4 +20,17 @@ class MainStartTest {
         assertEquals("a", explainChat(listOf(chat("a", false), chat("b", false)))?.id)
         assertEquals(null, explainChat(emptyList()))
     }
+
+    @Test fun mainChatIsNotStackedAgain() =
+        assertEquals(ChatOpenAction.POP_TO_MAIN, chatOpenAction(MainBotName, "h", mainChatId = "h", mainInStack = true))
+
+    @Test fun otherChatsAndBotsStillOpen() {
+        assertEquals(ChatOpenAction.PUSH, chatOpenAction(MainBotName, "other", "h", true))
+        assertEquals(ChatOpenAction.PUSH, chatOpenAction("整体院Bot", "h", "h", true))
+    }
+
+    @Test fun mainChatOpensWhenMainIsNotBelowOrUnknown() {
+        assertEquals(ChatOpenAction.PUSH, chatOpenAction(MainBotName, "h", "h", false))
+        assertEquals(ChatOpenAction.PUSH, chatOpenAction(MainBotName, "h", null, true))
+    }
 }
