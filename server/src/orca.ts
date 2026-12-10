@@ -100,6 +100,7 @@ type Entry = Message | { kind: 'tool'; name: string; state?: string | null };
 type Item = {
   uid: string; number: number; title: string; status: string; owner: { botId: string };
   chat?: { id: string }; lastActivityAt?: number; question?: { eventId: string };
+  closedAt?: number | null; closeNote?: string | null; doneMeans?: string | null; wait?: { text?: string | null } | null;
 };
 type Event = {
   id: string;
@@ -125,7 +126,10 @@ function validChats(chats: Chat[] | null): chats is Chat[] {
 const newestFirst = (a: { lastActivityAt?: number | null }, b: { lastActivityAt?: number | null }) =>
   (b.lastActivityAt ?? -Infinity) - (a.lastActivityAt ?? -Infinity);
 
-const boardStatuses = ['needs_you', 'in_progress', 'planned'];
+const boardStatuses = ['needs_you', 'in_progress', 'waiting', 'planned'];
+// Closed items older than this never reach the board; the app picks today out of the rest.
+const doneWindowMs = 48 * 3600_000;
+const doneLimit = 30;
 export const boardSessionLimit = 20;
 
 function label(value: unknown, limit = 80) {
@@ -334,6 +338,11 @@ export function createOrca(orcaBin: string, summaryId: string | undefined, signa
     return items;
   }
 
+  async function recentDone(bot: Bot, now: number) {
+    const page: { items: Item[] } = await read('bot', 'item', 'list', `--bot=${bot.name}`, '--status', 'done', '--limit', String(doneLimit));
+    return page.items.filter(item => typeof item.closedAt === 'number' && item.closedAt >= now - doneWindowMs);
+  }
+
   function sessionsFor(bot: Bot, work: ActiveWork | undefined) {
     if (!work) return [];
     const owner = { bot: bot.name };
@@ -431,16 +440,23 @@ export function createOrca(orcaBin: string, summaryId: string | undefined, signa
     },
     async board() {
       const bots = await listBots();
-      const [activity, avatars, lists] = await Promise.all([
-        activeWorkByBot(), readMascots(signal), Promise.all(bots.map(openItems))
+      const now = Date.now();
+      const [activity, avatars, lists, dones] = await Promise.all([
+        activeWorkByBot(), readMascots(signal), Promise.all(bots.map(openItems)), Promise.all(bots.map(bot => recentDone(bot, now)))
       ]);
       const sessions = await boardSessions(bots, activity, avatars);
       signal.throwIfAborted();
       const tasks = lists.flatMap((items, i) => items.map(item => ({
         bot: bots[i].name, avatar: avatars.get(bots[i].id) ?? null, number: item.number,
         title: label(item.title, 120), status: item.status, chatId: item.chat?.id ?? null,
-        lastActivityAt: item.lastActivityAt ?? null
+        lastActivityAt: item.lastActivityAt ?? null, result: label(item.wait?.text, 100) || null
       })));
+      // The result line is the close note, or the goal the item was closed against.
+      const done = dones.flatMap((items, i) => items.map(item => ({
+        bot: bots[i].name, avatar: avatars.get(bots[i].id) ?? null, number: item.number,
+        title: label(item.title, 120), chatId: item.chat?.id ?? null, closedAt: item.closedAt!,
+        result: label(item.closeNote ?? item.doneMeans, 100) || null
+      }))).sort((a, b) => b.closedAt - a.closedAt).slice(0, doneLimit);
       tasks.sort((a, b) => boardStatuses.indexOf(a.status) - boardStatuses.indexOf(b.status) || newestFirst(a, b));
       return {
         updatedAt: Date.now(),
@@ -449,7 +465,7 @@ export function createOrca(orcaBin: string, summaryId: string | undefined, signa
           return { id: bot.id, name: bot.name, avatar: avatars.get(bot.id) ?? null, paused: bot.paused,
             working: activeWork !== null, activeWork, needsYou: lists[i].filter(item => item.status === 'needs_you').length };
         }),
-        sessions, tasks: tasks.slice(0, 30)
+        sessions, tasks: tasks.slice(0, 30), done
       };
     },
     async bots() {

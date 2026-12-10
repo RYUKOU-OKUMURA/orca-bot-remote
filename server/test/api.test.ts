@@ -188,9 +188,18 @@ test('秘書ボードはボット・稼働中セッション・全ページの�
       { mainAgent: { state: 'working' }, orcaSessionId: 'running', conversationName: '別の会話', toolName: 'read' }
     ] }
   ] }));
+  const now = Date.now();
+  writeFileSync(bin + '.done-result', JSON.stringify({ items: [
+    { number: 3, title: '古い', status: 'done', closedAt: now - 49 * 3600_000, closeNote: '古い結果' },
+    { number: 4, title: '終わった', status: 'done', closedAt: now - 1000, closeNote: '結果\n二行目', doneMeans: '目標' },
+    { number: 8, title: '直近', status: 'done', closedAt: now, doneMeans: '目標だけ', chat: { id: 'chat-8' } },
+    { number: 9, title: '時刻なし', status: 'done' }
+  ] }));
   const get = await openApi(t, undefined, bin);
   const before = Date.now();
-  const { updatedAt, bots, sessions, tasks } = await get('/api/board');
+  const { updatedAt, bots, sessions, tasks, done } = await get('/api/board');
+  assert.deepEqual(done.map(row => [row.number, row.result, row.chatId]), [[8, '目標だけ', 'chat-8'], [4, '結果 二行目', null]]);
+  assert.equal(done[0].bot, main.bot);
   assert.ok(Number.isSafeInteger(updatedAt) && updatedAt >= before && updatedAt <= Date.now());
   assert.deepEqual(bots, [
     { id: 'main', name: main.bot, avatar: main.avatar, working: true, activeWork: '担当 作業', needsYou: 1, paused: false },
@@ -202,14 +211,15 @@ test('秘書ボードはボット・稼働中セッション・全ページの�
     { ...other, kind: 'chat', title: '別の会話', tool: 'read', chatId: 'running' }
   ]);
   assert.deepEqual(tasks, [
-    { ...other, number: 2, title: '確認', status: 'needs_you', chatId: null, lastActivityAt: 200 },
-    { ...main, number: 7, title: '判断待ち', status: 'needs_you', chatId: 'chat-7', lastActivityAt: 100 },
-    { ...main, number: 6, title: '進行中', status: 'in_progress', chatId: null, lastActivityAt: null },
-    { ...main, number: 5, title: '予定', status: 'planned', chatId: null, lastActivityAt: 900 }
+    { ...other, number: 2, title: '確認', status: 'needs_you', chatId: null, lastActivityAt: 200, result: null },
+    { ...main, number: 7, title: '判断待ち', status: 'needs_you', chatId: 'chat-7', lastActivityAt: 100, result: null },
+    { ...main, number: 6, title: '進行中', status: 'in_progress', chatId: null, lastActivityAt: null, result: null },
+    { ...main, number: 5, title: '予定', status: 'planned', chatId: null, lastActivityAt: 900, result: null }
   ]);
   assert.deepEqual(calls().filter(call => call.startsWith('bot item')).sort(), [
     'bot item list --bot=メインBot --limit 100 --json', 'bot item list --bot=メインBot --limit 100 --cursor 100:7 --json',
-    'bot item list --bot=専門Bot --limit 100 --json'
+    'bot item list --bot=専門Bot --limit 100 --json', 'bot item list --bot=メインBot --status done --limit 30 --json',
+    'bot item list --bot=専門Bot --status done --limit 30 --json'
   ].sort());
   clearReadCache();
   writeFileSync(bin + '.fail-chats', '');

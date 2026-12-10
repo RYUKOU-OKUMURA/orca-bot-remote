@@ -62,6 +62,13 @@ case "$*" in
         result='{"items":[{"number":2,"title":"確認","status":"needs_you","lastActivityAt":200}]}'
         if [ -f "$0.items-result" ]; then result=$(/bin/cat "$0.items-result"); fi
         ;;
+    'bot item list --bot=メインBot --status done --limit 30 --json')
+        result='{"items":[]}'
+        if [ -f "$0.done-result" ]; then result=$(/bin/cat "$0.done-result"); fi
+        ;;
+    'bot item list --bot=専門Bot --status done --limit 30 --json')
+        result='{"items":[]}'
+        ;;
     'bot item list --bot=メインBot --all --limit 100 --json')
         if [ -f "$0.slow" ]; then sleep 0.6; fi
         result='{"items":[{"uid":"uid-1","number":1}],"nextCursor":"400:1"}'
