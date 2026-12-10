@@ -219,3 +219,22 @@ internal fun relativeTime(
         else -> if (compact) "${minutes / 1_440}d" else "${minutes / 1_440}日前"
     }
 }
+
+internal enum class HomeLinkAction { STAY, POP_TO_MAIN, RESET }
+
+/** The home link always lands on the main bot: stay if it is showing, pop back to it if below, else rebuild the stack. */
+internal fun homeLinkAction(mainShowing: Boolean, mainInStack: Boolean): HomeLinkAction = when {
+    mainShowing -> HomeLinkAction.STAY
+    mainInStack -> HomeLinkAction.POP_TO_MAIN
+    else -> HomeLinkAction.RESET
+}
+
+internal enum class ChatOpenAction { POP_TO_MAIN, PUSH }
+
+/** The main bot's start-screen conversation is never stacked a second time; any other chat opens as usual. */
+internal fun chatOpenAction(bot: String, chatId: String, mainChatId: String?, mainInStack: Boolean): ChatOpenAction =
+    if (mainInStack && bot == MainBotName && chatId == mainChatId) ChatOpenAction.POP_TO_MAIN else ChatOpenAction.PUSH
+
+/** The chat the main screen shows: the one it already chose, else the one it is about to choose from the server's list. */
+internal suspend fun resolveMainChatId(chosen: String?, fetch: suspend () -> List<Chat>): String? =
+    chosen ?: runCatching { explainChat(fetch())?.id }.getOrNull()

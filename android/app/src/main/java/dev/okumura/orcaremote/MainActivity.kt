@@ -22,6 +22,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
@@ -167,6 +168,7 @@ internal fun SharedPreferences.savedConnection(): Connection? =
     Connection.parse(getString("url", "").orEmpty(), getString("token", "").orEmpty())
 
 @Serializable private object SettingsRoute
+@Serializable private data class MainRoute(val connectionVerified: Boolean = false)
 @Serializable private data class HomeRoute(val connectionVerified: Boolean = false)
 @Serializable private data class ChatsRoute(val bot: String, val shareId: String = "")
 @Serializable private data class NewChatRoute(val bot: String, val shareId: String = "")
@@ -177,6 +179,7 @@ internal fun SharedPreferences.savedConnection(): Connection? =
 @Serializable private object SummaryRoute
 @Serializable private object TasksRoute
 
+internal const val MainChatKey = "mainChatId"
 private const val RefreshCounts = "refreshCounts"
 private const val RefreshChats = "refreshChats"
 private const val RefreshItems = "refreshItems"
@@ -216,11 +219,29 @@ private fun RemoteApp(
     }
     val openSettings = { nav.navigate(SettingsRoute) { launchSingleTop = true } }
     val back: () -> Unit = { nav.navigateUp() }
+    val scope = rememberCoroutineScope()
+    // Right after a cold start the main screen may not have chosen its chat yet: ask the server which one it will pick.
+    suspend fun chatAction(bot: String, chatId: String): ChatOpenAction {
+        val main = runCatching { nav.getBackStackEntry<MainRoute>() }.getOrNull()
+        val saved = main?.savedStateHandle?.get<String>(MainChatKey)
+        val mainChatId = if (main != null && bot == MainBotName && api != null) {
+            resolveMainChatId(saved) { api.chats(MainBotName).chats }
+        } else saved
+        return chatOpenAction(bot, chatId, mainChatId, main != null)
+    }
     val openConversation = { bot: String, chatId: String, title: String ->
-        nav.navigate(ConversationRoute(bot, chatId, title))
+        scope.launch {
+            when (chatAction(bot, chatId)) {
+                ChatOpenAction.POP_TO_MAIN -> nav.popBackStack<MainRoute>(inclusive = false)
+                ChatOpenAction.PUSH -> nav.navigate(ConversationRoute(bot, chatId, title)) { launchSingleTop = true }
+            }
+        }
+        Unit
     }
 
-    NavHost(nav, startDestination = if (settingsFirst) SettingsRoute else HomeRoute()) {
+    if (api != null) RequestNotificationPermission(store)
+
+    NavHost(nav, startDestination = if (settingsFirst) SettingsRoute else MainRoute()) {
         composable<SettingsRoute> {
             SettingsScreen(
                 connection,
@@ -231,10 +252,28 @@ private fun RemoteApp(
                 store::updateNotificationPrefs,
             ) {
                 store.save(it)
-                nav.navigate(HomeRoute(connectionVerified = true)) {
+                nav.navigate(MainRoute(connectionVerified = true)) {
                     popUpTo(nav.graph.id)
                 }
             }
+        }
+        composable<MainRoute> { entry ->
+            LaunchedEffect(api) { if (api == null) openSettings() }
+            if (api != null) MainScreen(
+                api, meta, entry.savedStateHandle, currentEntry == entry, openSettings,
+                openBots = { nav.navigate(HomeRoute()) { launchSingleTop = true } },
+                openItem = { itemBot, number -> nav.navigate(ItemRoute(itemBot, number)) },
+                openItems = { nav.navigate(ItemsRoute) },
+                // No readable main-bot chat: the bot list takes this entry's place and shows the saved-settings notice.
+                // Only while this screen is on top: a late answer must not pop away what opened over it.
+                fallBack = {
+                    if (nav.currentBackStackEntry == entry) {
+                        nav.navigate(HomeRoute(entry.toRoute<MainRoute>().connectionVerified)) {
+                            popUpTo<MainRoute> { inclusive = true }
+                        }
+                    }
+                },
+            )
         }
         composable<HomeRoute> { entry ->
             val verified = entry.toRoute<HomeRoute>().connectionVerified
@@ -242,7 +281,6 @@ private fun RemoteApp(
             val refreshCounts by entry.savedStateHandle.getStateFlow(RefreshCounts, false).collectAsState()
             LaunchedEffect(api) { if (api == null) openSettings() }
             if (api != null) {
-                RequestNotificationPermission(store)
                 HomeScreen(
                     api,
                     meta, showSuccess,
@@ -261,7 +299,12 @@ private fun RemoteApp(
         composable<QuickMemoRoute> { entry ->
             if (api != null) QuickMemoScreen(api, meta, entry.savedStateHandle, entry.toRoute<QuickMemoRoute>(), back, openSettings,
                 { nav.navigate(TasksRoute) { launchSingleTop = true } }) { bot, chatId ->
-                nav.navigate(ConversationRoute(bot, chatId, bot)) { popUpTo<QuickMemoRoute> { inclusive = true } }
+                // The main bot's own conversation is the screen below: go back to it instead of stacking it again.
+                scope.launch {
+                    if (chatAction(bot, chatId) == ChatOpenAction.POP_TO_MAIN) {
+                        nav.popBackStack<MainRoute>(inclusive = false)
+                    } else nav.navigate(ConversationRoute(bot, chatId, bot)) { popUpTo<QuickMemoRoute> { inclusive = true } }
+                }
             }
         }
         composable<ShareRoute> { entry ->
@@ -323,7 +366,7 @@ private fun RemoteApp(
             val itemsEntry = remember(entry) { runCatching { nav.getBackStackEntry<ItemsRoute>() }.getOrNull() }
             val refreshAfterAnswer: () -> Unit = {
                 SecretaryBoardWidgetProvider.requestRefresh(context)
-                nav.getBackStackEntry<HomeRoute>().savedStateHandle[RefreshCounts] = true
+                runCatching { nav.getBackStackEntry<HomeRoute>() }.getOrNull()?.savedStateHandle?.set(RefreshCounts, true)
                 itemsEntry?.savedStateHandle?.set(RefreshItems, true)
             }
             if (api != null) ItemScreen(
@@ -392,18 +435,21 @@ private fun RemoteApp(
             it.getOrNull(0).orEmpty() to it.getOrNull(1)?.toLongOrNull()
         }
         when (screen) {
-            // Whatever is open, show home. The stack is cleared to it; a missing home is recreated as the only entry.
-            "home" -> if (nav.currentBackStackEntry?.destination?.hasRoute<HomeRoute>() != true &&
-                !nav.popBackStack<HomeRoute>(inclusive = false)
-            ) {
-                nav.navigate(HomeRoute()) { popUpTo(nav.graph.id) { inclusive = true } }
+            // Whatever is open, show the main bot. The stack is cleared to it; a missing one is recreated as the only entry.
+            "home" -> when (homeLinkAction(
+                nav.currentBackStackEntry?.destination?.hasRoute<MainRoute>() == true,
+                runCatching { nav.getBackStackEntry<MainRoute>() }.isSuccess,
+            )) {
+                HomeLinkAction.STAY -> Unit
+                HomeLinkAction.POP_TO_MAIN -> nav.popBackStack<MainRoute>(inclusive = false)
+                HomeLinkAction.RESET -> nav.navigate(MainRoute()) { popUpTo(nav.graph.id) { inclusive = true } }
             }
             "summary" -> nav.navigate(SummaryRoute) { launchSingleTop = true }
             "items" -> nav.navigate(ItemsRoute) { launchSingleTop = true }
             "tasks" -> nav.navigate(TasksRoute) { launchSingleTop = true }
             "chats" -> if (bot.isNotBlank()) nav.navigate(ChatsRoute(bot)) { launchSingleTop = true }
             "chat" -> uri.pathSegments.getOrNull(1)?.takeIf { it.isNotBlank() && bot.isNotBlank() }?.let {
-                nav.navigate(ConversationRoute(bot, it, bot)) { launchSingleTop = true }
+                openConversation(bot, it, bot)
             }
             "item" -> if (bot.isNotBlank() && number != null && number > 0) {
                 val route = ItemRoute(bot, number)

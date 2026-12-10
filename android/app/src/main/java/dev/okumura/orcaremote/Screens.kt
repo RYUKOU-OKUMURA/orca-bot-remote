@@ -235,6 +235,49 @@ private fun LoadError(
     }
 }
 
+/** The start screen: the main bot's conversation. Without a readable one, [fallBack] shows the bot list instead. */
+@Composable
+internal fun MainScreen(
+    api: OrcaApi,
+    meta: ChatMetaStore,
+    destination: androidx.lifecycle.SavedStateHandle,
+    isCurrent: Boolean,
+    settings: () -> Unit,
+    openBots: () -> Unit,
+    openItem: (String, Long) -> Unit,
+    openItems: () -> Unit,
+    fallBack: () -> Unit,
+) {
+    val chats = liveScreenModel(api, ScreenUpdates.CHATS, "main chats") { api.chats(MainBotName).also { meta.observeChats(MainBotName, it.chats) } }
+    // The chat is fixed once found, so a later list change never swaps the conversation under the user.
+    var chatId by rememberSaveable { mutableStateOf<String?>(null) }
+    val found = chats.data?.let { explainChat(it.chats) }
+    LaunchedEffect(found?.id) { if (chatId == null && found != null) chatId = found.id }
+    // Not while another screen is opening on top: falling back would pop it away too.
+    LaunchedEffect(chats.data, chats.error, isCurrent) {
+        if (isCurrent && chatId == null && (chats.error != null || (chats.data != null && found == null))) fallBack()
+    }
+    val id = chatId
+    LaunchedEffect(id) { destination[MainChatKey] = id }
+    if (id == null) {
+        Page(MainBotName) { modifier -> Box(modifier, contentAlignment = Alignment.Center) { CircularProgressIndicator() } }
+        return
+    }
+    val scope = rememberCoroutineScope()
+    ConversationScreen(
+        api, meta, MainBotName, id, MainBotName, destination, back = null, settings, openItem, openItems,
+        leadingAction = { IconButton(onClick = openBots) { OrcaIcon(R.drawable.ic_bots, "Bot一覧") } },
+        // The saved chat is gone (or the list is newer): pick again, and only if that fails too show the bot list.
+        historyNotFound = {
+            scope.launch {
+                chats.load(afterCurrent = true)
+                val next = chats.data?.let { explainChat(it.chats) }?.id
+                if (next != null && next != id) chatId = next else if (isCurrent) fallBack()
+            }
+        },
+    )
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun HomeScreen(
@@ -558,13 +601,15 @@ internal fun ConversationScreen(
     chatId: String,
     title: String,
     destination: androidx.lifecycle.SavedStateHandle,
-    back: () -> Unit,
+    back: (() -> Unit)?,
     settings: () -> Unit,
     openItem: (String, Long) -> Unit = { _, _ -> },
     openItems: () -> Unit = {},
+    leadingAction: @Composable () -> Unit = {},
+    historyNotFound: () -> Unit = {},
 ) {
     val resolver = LocalContext.current.applicationContext.contentResolver
-    val sender: SendModel<String> = viewModel {
+    val sender: SendModel<String> = viewModel(key = "send/$chatId") {
         val state = createSavedStateHandle()
         val chat = ChatDraft(state, AttachmentLimits.Conversation)
         SendModel(state, chat, showPendingMessage = true) { text ->
@@ -574,7 +619,7 @@ internal fun ConversationScreen(
         }
     }
     ApplySharedDraft(destination, sender)
-    val model = liveScreenModel(api, ScreenUpdates.BOTS) {
+    val model = liveScreenModel(api, ScreenUpdates.BOTS, "messages/$chatId") {
         val requestedAt = System.currentTimeMillis()
         ConversationSnapshot(sender.loadHistory { api.messages(bot, chatId) }, requestedAt)
     }
@@ -585,8 +630,10 @@ internal fun ConversationScreen(
             meta.markRead(bot, chatId, snapshot.requestedAt)
         }
     }
+    // Also after the history was shown once: the chat may have been deleted since.
+    LaunchedEffect(model.error) { if (model.error == ApiError.NOT_FOUND) historyNotFound() }
     val today = rememberToday()
-    val commands: ScreenModel<ChatCommands> = viewModel(key = "commands") { ScreenModel { api.commands(bot, chatId) } }
+    val commands: ScreenModel<ChatCommands> = viewModel(key = "commands/$chatId") { ScreenModel { api.commands(bot, chatId) } }
     val ready = model.data != null
     val strip = rememberStripModel(api, bot == MainBotName, ready)
     LaunchedEffect(ready) { if (ready) commands.refresh() }
@@ -634,7 +681,8 @@ internal fun ConversationScreen(
         }
     }
     viewing?.let { ImageViewer(it, fetchImage) { viewing = null } }
-    Page(title, back = { if (!sender.sending) back() }, snackbar = snackbar, action = {
+    Page(title, back = back?.let { { if (!sender.sending) it() } }, snackbar = snackbar, action = {
+        leadingAction()
         OrcaTextButton(onClick = {
             model.refresh()
             strip?.refresh()
