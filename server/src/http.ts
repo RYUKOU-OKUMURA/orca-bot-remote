@@ -341,6 +341,10 @@ export function createApi({ orcaBin, digest, summaryId, write = createOrcaWrite(
       if (answer && text !== null && text.length > maxAnswerLength) {
         return send(400, { error: 'bad_request', message: '判断待ちへの回答は前後の空白を含め、8000 UTF-16 コード単位以内で指定してください。' });
       }
+      const questionId = answer ? body.questionId ?? undefined : undefined;
+      if (questionId !== undefined && (typeof questionId !== 'string' || !questionId || questionId.length > 128)) {
+        throw new BadInput(invalidText);
+      }
       const choice = posting && chats
         ? { agent: agentChoice(body.agent), model: modelChoice(body.model), effort: modelChoice(body.effort) } : undefined;
       const name = decode((chats ?? action ?? itemRoute ?? botOptions)![1]);
@@ -433,9 +437,13 @@ export function createApi({ orcaBin, digest, summaryId, write = createOrcaWrite(
           if (target.page.item.status !== 'needs_you') {
             return send(409, { error: 'conflict', message: 'この項目は判断待ちではありません。' });
           }
+          // The answer was written for the question the app showed; a newer question needs a fresh look.
+          if (questionId !== undefined && questionId !== (target.page.item.question?.eventId ?? null)) {
+            return send(409, { error: 'conflict', message: '質問が更新されました。' });
+          }
           signal.throwIfAborted();
           if (performance.now() >= deadline) throw new OrcaWriteError('orca_failed');
-          await write.answer(uid, text, signal);
+          await write.answer(uid, text, signal, questionId);
           return send(200, { ok: true });
         })();
         // A waiting response may end early, but its queue slot must still follow the preceding answer.
@@ -469,6 +477,7 @@ export function createApi({ orcaBin, digest, summaryId, write = createOrcaWrite(
         if (error instanceof BadInput) return send(400, { error: 'bad_request', message: error.message || '本文の形式、値、またはサイズが無効です。' });
         const code = error instanceof OrcaWriteError ? error.code : 'orca_failed';
         if (code === 'not_found') return send(404, notFound);
+        if (code === 'conflict') return send(409, { error: 'conflict', message: '質問が更新されました。' });
         return send(code === 'write_unavailable' ? 503 : 502, { error: code, message: writeErrors[code] });
       }
       return send(502, { error: 'orca_failed', message: 'Orca の読み取りに失敗しました。' });

@@ -132,7 +132,7 @@ internal class ConnectionStore(application: Application) : AndroidViewModel(appl
         }
         if (verified.url != connection?.url) {
             editor.remove("lastMemoBot")
-            editor.remove(NotifiedItems).remove(NotifiedSummary).remove(SummaryInitialized).remove(ReplyHistory)
+            editor.remove(NotifiedItems)
         }
         editor.apply()
         if (connectionChanged) QuickMemoWidgetProvider.resetCount(getApplication())
@@ -302,11 +302,6 @@ private fun RemoteApp(
         }
         composable<ConversationRoute> { entry ->
             val (bot, chatId, title) = entry.toRoute<ConversationRoute>()
-            androidx.lifecycle.compose.LifecycleResumeEffect(bot, chatId, lifecycleOwner = entry) {
-                val target = ChatTarget(bot, chatId)
-                ActiveChatTracker.current = target
-                onPauseOrDispose { if (ActiveChatTracker.current === target) ActiveChatTracker.current = null }
-            }
             if (api != null) ConversationScreen(api, meta, bot, chatId, title, entry.savedStateHandle, back, openSettings)
         }
         composable<ItemsRoute> { entry ->

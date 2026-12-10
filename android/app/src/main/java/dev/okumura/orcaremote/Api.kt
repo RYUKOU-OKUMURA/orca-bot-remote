@@ -102,6 +102,7 @@ data class PendingItem(
     val chatId: String? = null,
     val lastActivityAt: Long? = null,
     val avatar: String? = null,
+    val questionId: String? = null,
 )
 
 @Serializable
@@ -115,7 +116,54 @@ data class ItemDetail(
 )
 
 @Serializable
-data class Question(val text: String, val options: List<String>)
+data class AskOption(val label: String, val detail: String? = null)
+
+@Serializable
+data class AskQuestion(val prompt: String = "", val options: List<AskOption>, val recommended: Int? = null)
+
+/** [questions] is empty for servers that predate it; [text] and [options] then carry the whole question. */
+@Serializable
+data class Question(
+    val text: String,
+    val options: List<String>,
+    val eventId: String? = null,
+    val reason: String? = null,
+    val questions: List<AskQuestion> = emptyList(),
+)
+
+internal const val MainBotName = "メインBot"
+
+// Their items stay out of other bots' chats.
+internal val ConfidentialBots = setOf("3年計画", "財務担当")
+
+/** The reply text Orca's own card sends: the label, or "question → label" when an item asks several. */
+internal fun answerText(question: AskQuestion, label: String, several: Boolean): String {
+    val prompt = question.prompt.lineSequence().firstOrNull().orEmpty().trim()
+    return if (several && prompt.isNotEmpty()) "$prompt → $label" else label
+}
+
+internal fun hasReasonContent(question: Question) =
+    question.reason != null || question.questions.any { q -> q.options.any { it.detail != null } }
+
+/** Same pick as the server's options chat: Home, else the first chat (the list is newest first). */
+internal fun explainChat(chats: List<Chat>): Chat? = chats.firstOrNull { it.home } ?: chats.firstOrNull()
+
+/** The BOSS-voiced request that asks a bot to explain one approval in plain words. */
+internal fun explainRequest(bot: String, number: Long, title: String, question: Question) = buildString {
+    appendLine("この承認を噛み砕いて説明して。")
+    appendLine("Bot：$bot／項目 #$number「$title」")
+    if (question.questions.isEmpty()) {
+        appendLine("質問：${question.text}")
+        if (question.options.isNotEmpty()) appendLine("選択肢：${question.options.joinToString("／")}")
+    }
+    question.questions.forEach { q ->
+        appendLine("質問：${q.prompt}")
+        q.options.forEach { option ->
+            appendLine("・${option.label}" + (option.detail?.let { "：$it" } ?: "") + if (option == q.options.getOrNull(q.recommended ?: -1)) "（おすすめ）" else "")
+        }
+    }
+    question.reason?.let { appendLine("理由：$it") }
+}.trimEnd()
 
 @Serializable
 data class LatestSummary(val summary: Summary? = null)
@@ -212,6 +260,9 @@ data class AttachmentRef(val path: String, val name: String? = null, val kind: S
 
 @Serializable
 data class InlineAttachment(val name: String, val mimeType: String? = null, val contentBase64: String)
+
+@Serializable
+internal data class AnswerInput(val text: String, val questionId: String? = null)
 
 @Serializable
 private data class WriteInput(
@@ -447,8 +498,9 @@ internal class OrcaApi(
         if (!result.ok) throw ApiFailure(ApiError.UNKNOWN_RESULT)
     }
 
-    suspend fun answer(bot: String, number: Long, text: String) {
-        val result = post<OkReceipt>(200, request("items", bot, number.toString(), "answer").post(writeBody(text)))
+    suspend fun answer(bot: String, number: Long, text: String, questionId: String? = null) {
+        val body = jsonBody(apiJson.encodeToString(AnswerInput(text, questionId)))
+        val result = post<OkReceipt>(200, request("items", bot, number.toString(), "answer").post(body))
         if (!result.ok) throw ApiFailure(ApiError.UNKNOWN_RESULT)
     }
 

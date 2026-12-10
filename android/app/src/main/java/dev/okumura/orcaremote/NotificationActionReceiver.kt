@@ -18,12 +18,11 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 private const val ReplyKey = "reply"
 private const val ChoiceKey = "choice"
-private const val ChatActivityKey = "chatActivity"
+private const val QuestionKey = "questionId"
 private const val NoticeKey = "noticeId"
 internal const val NotificationConnectionId = "notificationConnectionId"
 
@@ -34,14 +33,14 @@ internal fun responseActions(options: List<String>) =
 internal fun responseText(inline: Boolean, choice: String?, remoteResult: CharSequence?): String? =
     (if (inline) remoteResult?.toString()?.trim() else choice)?.takeIf { it.isNotBlank() }
 
-internal fun Notification.Builder.addResponseActions(context: Context, target: Uri, options: List<String>, chatActivity: Long = 0) {
+internal fun Notification.Builder.addResponseActions(context: Context, target: Uri, options: List<String>, questionId: String) {
     val noticeId = UUID.randomUUID().toString()
     addExtras(Bundle().apply { putString(NoticeKey, noticeId) })
     responseActions(options).forEachIndexed { index, action ->
         val intent = Intent(context, NotificationActionReceiver::class.java)
             .setAction(if (action.inline) ReplyKey else "choice/$index")
             .setData(target.buildUpon().fragment(noticeId).build())
-            .putExtra(ChatActivityKey, chatActivity)
+            .putExtra(QuestionKey, questionId)
             .putExtra(NotificationConnectionId, context.connectionPreferences().getString(NotificationConnectionId, ""))
         if (!action.inline) intent.putExtra(ChoiceKey, action.label)
         val mutability = if (action.inline) PendingIntent.FLAG_MUTABLE else PendingIntent.FLAG_IMMUTABLE
@@ -58,11 +57,10 @@ class NotificationActionReceiver : BroadcastReceiver() {
         val uri = intent.data ?: return
         val noticeId = uri.fragment ?: return
         val target = uri.buildUpon().fragment(null).build()
-        if (uri.scheme != NotificationScheme || uri.authority !in setOf("chat", "item") || uri.pathSegments.size != 2) return
+        if (uri.scheme != NotificationScheme || uri.authority != "item" || uri.pathSegments.size != 2) return
         val (bot, id) = uri.pathSegments
-        val item = uri.authority == "item"
         val number = id.toLongOrNull()
-        if (bot.isBlank() || id.isBlank() || (item && (number == null || number <= 0))) return
+        if (bot.isBlank() || number == null || number <= 0) return
         val inline = intent.action == ReplyKey
         val text = responseText(inline, intent.getStringExtra(ChoiceKey),
             RemoteInput.getResultsFromIntent(intent)?.getCharSequence(ReplyKey)) ?: return
@@ -82,10 +80,11 @@ class NotificationActionReceiver : BroadcastReceiver() {
                     }
                 }
                 fun sameConnectionId() = prefs.getString(NotificationConnectionId, "") == intent.getStringExtra(NotificationConnectionId)
+                val questionId = intent.getStringExtra(QuestionKey)
                 val connection = notificationSettingsMutex.withLock {
                     val notification = current()?.takeUnless { it.actions.isNullOrEmpty() } ?: return@launch
                     val saved = prefs.enabledConnection()
-                    if (saved == null || !sameConnectionId()) {
+                    if (saved == null || !sameConnectionId() || questionId.isNullOrBlank()) {
                         update(notification, "送信できませんでした。アプリで確認してください。")
                         return@launch
                     }
@@ -96,7 +95,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
                 // Broadcasts have a short execution budget. A timed-out write must never be replayed.
                 val error = try {
                     val sent = withTimeoutOrNull(8_000) {
-                        if (item) api.answer(bot, number!!, text) else api.sendMessage(bot, id, text)
+                        api.answer(bot, number, text, questionId)
                         true
                     }
                     if (sent == true) null else ApiError.UNKNOWN_RESULT
@@ -106,14 +105,8 @@ class NotificationActionReceiver : BroadcastReceiver() {
                         current()?.let { update(it, "送信結果をアプリで確認してください。") }
                         return@launch
                     }
-                    if (error == null) {
-                        if (item) WorkManager.getInstance(context).enqueue(OneTimeWorkRequestBuilder<NotificationWorker>().build())
-                        else withContext(Dispatchers.Main) {
-                            context.chatMetaStore(connection.url.toString()).markNotificationRead(bot, id, intent.getLongExtra(ChatActivityKey, 0))
-                        }
-                    }
-                    val result = error?.let { "${it.text} タップして確認してください。" }
-                        ?: if (item) "回答を送りました：$text" else "送信しました：$text"
+                    if (error == null) WorkManager.getInstance(context).enqueue(OneTimeWorkRequestBuilder<NotificationWorker>().build())
+                    val result = error?.let { "${it.text} タップして確認してください。" } ?: "回答を送りました：$text"
                     current()?.let { update(it, result) }
                 }
             } finally {

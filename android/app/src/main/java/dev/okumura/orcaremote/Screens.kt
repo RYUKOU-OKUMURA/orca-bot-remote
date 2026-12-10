@@ -59,6 +59,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.foundation.clickable
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.heading
@@ -864,6 +865,8 @@ internal fun ItemsScreen(
     }
 }
 
+private const val AnsweredQuestion = "questionId"
+
 @Composable
 internal fun ItemScreen(
     api: OrcaApi,
@@ -878,12 +881,15 @@ internal fun ItemScreen(
 ) {
     val model = liveScreenModel(api, ScreenUpdates.ITEMS) { api.item(bot, number) }
     val sender: SendModel<Unit> = viewModel {
-        SendModel(createSavedStateHandle(), onFailure = {
+        val handle = createSavedStateHandle()
+        SendModel(handle, onFailure = {
             if (it == ApiError.CONFLICT) {
+                // The next answer is bound to the question the refreshed card shows.
+                handle[AnsweredQuestion] = null
                 refreshAfterAnswer()
                 model.load(afterCurrent = true)
             }
-        }) { api.answer(bot, number, it) }
+        }) { api.answer(bot, number, it, handle.get<String>(AnsweredQuestion)) }
     }
     val result = sender.result
     LaunchedEffect(result) {
@@ -893,12 +899,19 @@ internal fun ItemScreen(
         if (result != null && isCurrent) answered()
     }
     var choice by rememberSaveable { mutableStateOf<String?>(null) }
+    var choiceId by rememberSaveable { mutableStateOf<String?>(null) }
+    val shownQuestion = model.data?.question?.eventId
+    var reasonOpen by rememberSaveable { mutableStateOf(false) }
+    var explaining by remember { mutableStateOf(false) }
+    var explainError by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
     val canAnswer = canAnswerItem(model.data?.status, model.error)
     val focus = LocalFocusManager.current
     if (canAnswer) choice?.let { label ->
         if (sender.deliveryUncertain) {
             ResendDialog({ choice = null }) {
                 choice = null
+                sender.savedState[AnsweredQuestion] = choiceId
                 sender.submit(label, resendConfirmed = true)
             }
         } else {
@@ -909,6 +922,7 @@ internal fun ItemScreen(
                 confirmButton = {
                     OrcaTextButton(onClick = {
                         choice = null
+                        sender.savedState[AnsweredQuestion] = choiceId
                         sender.submit(label)
                     }) { Text("はい") }
                 },
@@ -917,7 +931,7 @@ internal fun ItemScreen(
         }
     }
     BackHandler(sender.sending) {}
-    Page("判断待ちの詳細", back = { if (!sender.sending) back() }, action = { RefreshAction(model) }) { modifier ->
+    Page("判断待ち", back = { if (!sender.sending) back() }, action = { RefreshAction(model) }) { modifier ->
         DetailContent(modifier.imePadding()) {
             val item = model.data
             val error = model.error
@@ -929,36 +943,89 @@ internal fun ItemScreen(
             }
             if (item != null) {
                 Text(bot, color = MaterialTheme.colorScheme.tertiary, style = MaterialTheme.typography.labelLarge)
-                Text(item.title, style = MaterialTheme.typography.headlineSmall)
                 val question = item.question
                 if (question == null) {
+                    Text(item.title, style = MaterialTheme.typography.headlineSmall)
                     Text("質問はありません")
                 } else {
-                    Surface(
-                        modifier = Modifier.fillMaxWidth(),
-                        color = MaterialTheme.colorScheme.surface,
-                        shape = MaterialTheme.shapes.large,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    ) {
-                        MarkdownText(question.text, Modifier.padding(OrcaInset))
+                    val enabled = canAnswer && !sender.sending && sender.result == null
+                    val choose = { text: String ->
+                        focus.clearFocus()
+                        choiceId = question.eventId
+                        choice = text
                     }
-                    if (canAnswer) {
-                        question.options.forEach { label ->
-                            OrcaOutlinedButton(
-                                onClick = {
-                                    focus.clearFocus()
-                                    choice = label
-                                },
-                                enabled = !sender.sending && sender.result == null,
-                                modifier = Modifier.fillMaxWidth(),
-                            ) { Text(label, style = MaterialTheme.typography.bodyLarge) }
+                    if (question.questions.isEmpty()) {
+                        // Older servers send only the full text; show it whole with the labels.
+                        MarkdownText(question.text)
+                        if (canAnswer) question.options.forEach { label ->
+                            OrcaOutlinedButton({ choose(label) }, Modifier.fillMaxWidth(), enabled) {
+                                Text(label, style = MaterialTheme.typography.bodyLarge)
+                            }
                         }
                     }
+                    val several = question.questions.size > 1
+                    question.questions.forEach { ask ->
+                        if (ask.prompt.isNotBlank()) {
+                            Text(ask.prompt, style = if (several) MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineSmall)
+                        }
+                        if (canAnswer) ask.options.forEachIndexed { index, option ->
+                            val text = answerText(ask, option.label, several)
+                            if (index == ask.recommended) {
+                                Button({ choose(text) }, Modifier.fillMaxWidth(), enabled, shape = MaterialTheme.shapes.medium) {
+                                    Text("${option.label}（おすすめ）", style = MaterialTheme.typography.bodyLarge)
+                                }
+                            } else {
+                                OrcaOutlinedButton({ choose(text) }, Modifier.fillMaxWidth(), enabled) {
+                                    Text(option.label, style = MaterialTheme.typography.bodyLarge)
+                                }
+                            }
+                        }
+                    }
+                    if (hasReasonContent(question)) {
+                        FoldHeader("理由", null, reasonOpen) { reasonOpen = !reasonOpen }
+                        if (reasonOpen) {
+                            question.reason?.let { MarkdownText(it) }
+                            // Details stay with their own question: the same label can recur in several.
+                            question.questions.filter { ask -> ask.options.any { it.detail != null } }.forEach { ask ->
+                                if (ask.prompt.isNotBlank()) Text(ask.prompt, style = MaterialTheme.typography.titleSmall)
+                                ask.options.filter { it.detail != null }.forEach { option ->
+                                    Text("${option.label}：${option.detail}", style = MaterialTheme.typography.bodyMedium)
+                                }
+                            }
+                        }
+                    }
+                    OrcaTextButton(
+                        onClick = {
+                            explaining = true
+                            explainError = null
+                            scope.launch {
+                                val failure = try {
+                                    // A confidential bot's item is explained in its own chat, never the main bot's.
+                                    val own = bot in ConfidentialBots
+                                    val target = if (own) bot else MainBotName
+                                    val chatId = if (own) item.chatId else explainChat(api.chats(MainBotName).chats)?.id
+                                    if (chatId == null) {
+                                        "送り先のチャットがありません"
+                                    } else {
+                                        api.sendMessage(target, chatId, explainRequest(bot, number, item.title, question))
+                                        openChat(target, chatId, if (own) item.title else "Home Chat")
+                                        null
+                                    }
+                                } catch (failure: ApiFailure) { failure.error.text }
+                                explaining = false
+                                explainError = failure
+                            }
+                        },
+                        enabled = !explaining && !sender.sending,
+                    ) { Text("よく分からん") }
+                    explainError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 }
             }
             if (canAnswer || sender.draft.isNotEmpty()) {
                 DraftField(sender, "自分の言葉で答える", Modifier.fillMaxWidth(), enabled = canAnswer)
-                SendButton(sender, Modifier.fillMaxWidth(), enabled = canAnswer)
+                // A typed answer is tied to the question on screen when it is first sent; a resend keeps that tie.
+                SendButton(sender, Modifier.fillMaxWidth(), enabled = canAnswer,
+                    beforeSubmit = { sender.savedState[AnsweredQuestion] = shownQuestion })
             }
             SendStatus(
                 sender, settings,
@@ -1042,7 +1109,7 @@ internal fun DraftField(
 @Composable
 internal fun SendButton(
     sender: SendModel<*>, modifier: Modifier = Modifier, enabled: Boolean = true, onClick: (() -> Unit)? = null,
-    label: String = "送信",
+    label: String = "送信", beforeSubmit: () -> Unit = {},
 ) {
     val focus = LocalFocusManager.current
     var resendText by remember { mutableStateOf<String?>(null) }
@@ -1057,7 +1124,10 @@ internal fun SendButton(
         onClick = {
             focus.clearFocus()
             if (onClick != null) onClick()
-            else if (sender.deliveryUncertain) resendText = sender.draft else sender.submit(sender.draft)
+            else if (sender.deliveryUncertain) resendText = sender.draft else {
+                beforeSubmit()
+                sender.submit(sender.draft)
+            }
         },
         enabled = enabled && !sender.sending && sender.result == null && sender.chat?.reading != true &&
             (sender.draft.isNotBlank() || !sender.chat?.attachments.isNullOrEmpty()),
