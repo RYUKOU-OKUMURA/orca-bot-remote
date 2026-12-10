@@ -188,9 +188,22 @@ test('秘書ボードはボット・稼働中セッション・全ページの�
       { mainAgent: { state: 'working' }, orcaSessionId: 'running', conversationName: '別の会話', toolName: 'read' }
     ] }
   ] }));
+  const now = Date.now();
+  writeFileSync(bin + '.done-result', JSON.stringify({ items: [
+    { uid: 'done-3', number: 3, title: '古い', status: 'done', closedAt: now - 49 * 3600_000, closeNote: '古い結果' },
+    { uid: 'done-4', number: 4, title: '終わった', status: 'done', closedAt: now - 1000, closeNote: '**結果**\n- 二行目 `x`', doneMeans: '目標' },
+    { uid: 'done-8', number: 8, title: '直近', status: 'done', closedAt: now, doneMeans: '目標だけ', chat: { id: 'chat-8' }, lastEventId: 'e3' },
+    { uid: 'done-5', number: 5, title: '記録なし', status: 'done', closedAt: now - 2000, doneMeans: '目標だけ' },
+    { uid: 'done-9', number: 9, title: '時刻なし', status: 'done' }
+  ] }));
   const get = await openApi(t, undefined, bin);
   const before = Date.now();
-  const { updatedAt, bots, sessions, tasks } = await get('/api/board');
+  const { updatedAt, bots, sessions, tasks, activity } = await get('/api/board');
+  assert.deepEqual(activity.done.rows.map(row => [row.number, row.result, row.chatId]),
+    [[8, '最後の コメント', 'chat-8'], [4, '結果 二行目 x', null], [5, null, null]]);
+  assert.equal(activity.done.count, 3);
+  assert.deepEqual([activity.waiting.count, activity.working.count], [2, 1]);
+  assert.equal(activity.done.rows[0].bot, main.bot);
   assert.ok(Number.isSafeInteger(updatedAt) && updatedAt >= before && updatedAt <= Date.now());
   assert.deepEqual(bots, [
     { id: 'main', name: main.bot, avatar: main.avatar, working: true, activeWork: '担当 作業', needsYou: 1, paused: false },
@@ -202,14 +215,15 @@ test('秘書ボードはボット・稼働中セッション・全ページの�
     { ...other, kind: 'chat', title: '別の会話', tool: 'read', chatId: 'running' }
   ]);
   assert.deepEqual(tasks, [
-    { ...other, number: 2, title: '確認', status: 'needs_you', chatId: null, lastActivityAt: 200 },
-    { ...main, number: 7, title: '判断待ち', status: 'needs_you', chatId: 'chat-7', lastActivityAt: 100 },
-    { ...main, number: 6, title: '進行中', status: 'in_progress', chatId: null, lastActivityAt: null },
-    { ...main, number: 5, title: '予定', status: 'planned', chatId: null, lastActivityAt: 900 }
+    { ...other, number: 2, title: '確認', status: 'needs_you', chatId: null, lastActivityAt: 200, result: null },
+    { ...main, number: 7, title: '判断待ち', status: 'needs_you', chatId: 'chat-7', lastActivityAt: 100, result: null },
+    { ...main, number: 6, title: '進行中', status: 'in_progress', chatId: null, lastActivityAt: null, result: null },
+    { ...main, number: 5, title: '予定', status: 'planned', chatId: null, lastActivityAt: 900, result: null }
   ]);
   assert.deepEqual(calls().filter(call => call.startsWith('bot item')).sort(), [
     'bot item list --bot=メインBot --limit 100 --json', 'bot item list --bot=メインBot --limit 100 --cursor 100:7 --json',
-    'bot item list --bot=専門Bot --limit 100 --json'
+    'bot item list --bot=専門Bot --limit 100 --json', 'bot item list --bot=メインBot --status done --limit 50 --json',
+    'bot item list --bot=専門Bot --status done --limit 50 --json', 'bot item show --id=done-5 --json', 'bot item show --id=done-8 --json'
   ].sort());
   clearReadCache();
   writeFileSync(bin + '.fail-chats', '');
@@ -651,7 +665,7 @@ test('判断待ちは全 Bot を集約して新しい順で返す', async t => {
 test('判断待ちの詳細は現在の質問イベントから本文と選択肢を取る', async t => {
   const get = await openApi(t);
   assert.deepEqual(await get(`/api/items/${bot}/7`), {
-    bot: 'メインBot', number: 7, title: '判断待ち', status: 'needs_you', chatId: 'chat-7',
+    bot: 'メインBot', number: 7, title: '判断待ち', status: 'needs_you', chatId: 'chat-7', result: null,
     question: {
       eventId: 'e51', text: 'どちらにしますか？', options: ['進める', '保留'], reason: '理由です',
       questions: [{
@@ -661,8 +675,64 @@ test('判断待ちの詳細は現在の質問イベントから本文と選択�
     }
   });
   assert.deepEqual(await get(`/api/items/${bot}/1`), {
-    bot: 'メインBot', number: 1, title: '完了済み', status: 'done', chatId: null, question: null
+    bot: 'メインBot', number: 1, title: '完了済み', status: 'done', chatId: null, result: null, question: null
   });
+});
+
+test('完了項目の詳細に result が付き、記録が無ければ null', async t => {
+  const { bin } = recordOrcaCalls(t);
+  const get = await openApi(t, undefined, bin);
+  const item = await get(`/api/items/${bot}/1`);
+  assert.equal(item.result, null);
+});
+
+test('秘書ボードの1列は30件の上限より前で数え、各グループに独立した行上限をかける', async t => {
+  const { bin } = recordOrcaCalls(t);
+  writeFileSync(bin + '.items-result', JSON.stringify({ items: [
+    ...Array.from({ length: 35 }, (_, i) => ({ number: i + 1, title: '確認', status: 'needs_you', lastActivityAt: 1000 + i })),
+    { number: 90, title: '進行', status: 'in_progress', lastActivityAt: 1 },
+    { number: 91, title: '待機', status: 'waiting', lastActivityAt: 2, wait: { text: '返事待ち' } }
+  ] }));
+  const get = await openApi(t, undefined, bin);
+  const { activity, tasks } = await get('/api/board');
+  assert.equal(tasks.length, 30);
+  assert.equal(tasks.filter(task => task.status === 'in_progress').length, 0);
+  assert.equal(activity.waiting.count, 36); // the main bot's own waiting item is counted too
+  assert.equal(activity.waiting.rows.length, 10);
+  assert.equal(activity.working.count, 3); // the main bot's own in-progress item is counted too
+  assert.deepEqual(activity.working.rows.filter(row => row.number > 80).map(row => [row.number, row.result]), [[90, null], [91, '返事待ち']]);
+});
+
+test('完了一覧の取得に失敗しても秘書ボードは返り、完了は取得不能(null)になる', async t => {
+  const { bin } = recordOrcaCalls(t);
+  writeFileSync(bin + '.fail-done', '');
+  const get = await openApi(t, undefined, bin);
+  const board = await get('/api/board');
+  assert.equal(board.activity.done, null);
+  assert.equal(board.bots.length, 2);
+  assert.equal(board.activity.waiting.count, 2);
+});
+
+test('完了項目は更新順のページを取得窓を過ぎるまで読み、完了時刻順に並べる', async t => {
+  const { bin } = recordOrcaCalls(t);
+  const now = Date.now();
+  writeFileSync(bin + '.done-result', JSON.stringify({ nextCursor: 'c1', items: [
+    { uid: 'a', number: 1, title: '古いが最近コメント', status: 'done', closedAt: now - 9 * 24 * 3600_000, lastActivityAt: now - 1000, closeNote: '古' }
+  ] }));
+  writeFileSync(bin + '.done-page2', JSON.stringify({ items: [
+    { uid: 'b', number: 2, title: '今日', status: 'done', closedAt: now - 5000, lastActivityAt: now - 5000, closeNote: '新' }
+  ] }));
+  const get = await openApi(t, undefined, bin);
+  const { activity } = await get('/api/board');
+  assert.deepEqual(activity.done.rows.map(row => row.number), [2]);
+});
+
+test('秘書ボードは短時間の同時・連続要求を1回の読み取りにまとめる', async t => {
+  const { bin, calls } = recordOrcaCalls(t);
+  const get = await openApi(t, undefined, bin);
+  await Promise.all([get('/api/board'), get('/api/board')]);
+  await get('/api/board');
+  assert.equal(calls().filter(call => call === 'bot item list --bot=専門Bot --limit 100 --json').length, 1);
 });
 
 async function askQuestion(t: TestContext, ask: unknown) {

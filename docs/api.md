@@ -9,12 +9,12 @@
 | メソッドとパス | 応答 |
 | --- | --- |
 | `GET /api/health` | `{"ok":true}`。Orca CLI を起動せず、サーバーへの接続と認証を確認します |
-| `GET /api/board` | `{"updatedAt":number,"bots":[…],"sessions":[…],"tasks":[…],"memoTasks":[…]?}`。秘書ボードの取得時刻、全 Bot、稼働中セッション、アクティブな項目、未完了のタスクリストをまとめて返します |
+| `GET /api/board` | `{"updatedAt":number,"bots":[…],"sessions":[…],"tasks":[…],"activity":{…}?,"memoTasks":[…]?}`。秘書ボードの取得時刻、全 Bot、稼働中セッション、アクティブな項目（status は needs_you・in_progress・waiting・planned）、`activity`（メインBotの会話の1列用。`{"waiting":{"count","rows"},"working":{…},"done":{…}?}`。`count` は `tasks` の30件制限より前の件数、`rows` は各グループの上限（判断待ち10・進行中と待機20・完了100）まで。行は `{"bot","avatar"?,"number","title","result"?,"closedAt"?}`。`result` は完了メモ、無ければBotの最後のコメント、待機中は待機理由で、どれも無ければ省略。`done` は直近48時間に完了した項目で、読み取りに失敗したときは `null`（0件とは別）。旧サーバーは `activity` を返さない）、未完了のタスクリストをまとめて返します |
 | `GET /api/bots` | `{"bots":[{"id":string,"name":string,"specialty":string?,"paused":boolean,"needsYou":number,"avatar":string?,"lastActivityAt":number?,"lastSaid":string?,"working":boolean,"activeWork":string?}]}` |
 | `GET /api/bots/{botName}/chats` | `{"chats":[{"id":string,"title":string?,"home":boolean,"lastActivityAt":number?,"lastAsked":string?,"lastSaid":string?,"working":boolean,"open":boolean}]}` |
 | `GET /api/bots/{botName}/chats/{chatId}/messages?limit=N` | `{"state":string?,"entries":[{"kind":"message","role":string,"text":string,"images"?:[{"id":string,"name":string,"alt":string?}]} \| {"kind":"tool","name":string,"state":string?}],"activeWorkers":[{"title":string,"tool":string?}]}` |
 | `GET /api/items` | `{"items":[{"bot":string,"number":number,"title":string,"status":string,"chatId":string?,"lastActivityAt":number?,"questionId":string?}]}` |
-| `GET /api/items/{botName}/{number}` | `{"bot":string,"number":number,"title":string,"status":string,"chatId":string?,"question":{"eventId":string,"text":string,"options":[string],"reason":string?,"questions":[{"prompt":string,"options":[{"label":string,"detail":string?}],"recommended":number?}]}?}` |
+| `GET /api/items/{botName}/{number}` | `{"bot":string,"number":number,"title":string,"status":string,"chatId":string?,"result":string?,"question":{"eventId":string,"text":string,"options":[string],"reason":string?,"questions":[{"prompt":string,"options":[{"label":string,"detail":string?}],"recommended":number?}]}?}` |
 | `GET /api/summary` | `{"summary":{"bot":string,"runAt":number,"content":string,"chatId":string?}?}` |
 
 - Bot 一覧の `needsYou` は Bot ごとの判断待ち件数です。`avatar` は `~/.orca/bots/*/bot.json` で Bot ID が一致し、`mascot:A1` のように英大文字1文字と数字1桁で指定されたマスコットです。`lastActivityAt` と `lastSaid` は一番新しい終了していないチャットの時刻と最後の返答です。該当する値が無い場合や、追加情報を取得できない場合は `null` です。

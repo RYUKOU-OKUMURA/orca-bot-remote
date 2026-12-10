@@ -62,6 +62,26 @@ case "$*" in
         result='{"items":[{"number":2,"title":"確認","status":"needs_you","lastActivityAt":200}]}'
         if [ -f "$0.items-result" ]; then result=$(/bin/cat "$0.items-result"); fi
         ;;
+    'bot item list --bot=メインBot --status done --limit 50 --json')
+        if [ -f "$0.fail-done" ]; then exit 1; fi
+        result='{"items":[]}'
+        if [ -f "$0.done-result" ]; then result=$(/bin/cat "$0.done-result"); fi
+        ;;
+    'bot item list --bot=メインBot --status done --limit 50 --cursor c1 --json')
+        result='{"items":[]}'
+        if [ -f "$0.done-page2" ]; then result=$(/bin/cat "$0.done-page2"); fi
+        ;;
+    'bot item list --bot=専門Bot --status done --limit 50 --json')
+        result='{"items":[]}'
+        ;;
+    'bot item list --bot=メインBot --status done --limit 1 --json')
+        if [ -f "$0.fail-done" ]; then exit 1; fi
+        result='{"items":[]}'
+        if [ -f "$0.done-result" ]; then result=$(/bin/cat "$0.done-result"); fi
+        ;;
+    'bot item list --bot=専門Bot --status done --limit 1 --json')
+        result='{"items":[]}'
+        ;;
     'bot item list --bot=メインBot --all --limit 100 --json')
         if [ -f "$0.slow" ]; then sleep 0.6; fi
         result='{"items":[{"uid":"uid-1","number":1}],"nextCursor":"400:1"}'
@@ -89,6 +109,9 @@ case "$*" in
         if [ -f "$0.ask-result" ]; then result=$(/bin/cat "$0.ask-result"); else
         result='{"item":{"number":7},"events":[{"id":"e51","kind":"commented","data":{"text":"どちらにしますか？","ask":{"context":"理由です","questions":[{"prompt":"どちらにしますか？","options":[{"label":"進める"},{"label":"保留","detail":"追加情報"}],"recommended":0}]},"answerable":true}}]}'
         fi
+        ;;
+    'bot item show --id=done-8 --json')
+        result='{"item":{"number":8},"events":[{"id":"e1","kind":"commented","actor":{"kind":"bot"},"data":{"text":"古いコメント"}},{"id":"e2","kind":"commented","actor":{"kind":"user"},"data":{"text":"BOSSの返信"}},{"id":"e3","kind":"commented","actor":{"kind":"bot"},"data":{"text":"最後の\nコメント"}}]}'
         ;;
     'bot item show --id=uid-1 --json')
         result='{"item":{"number":1,"title":"完了済み","status":"done","owner":{"botId":"main"},"question":null},"events":[]}'

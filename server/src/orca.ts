@@ -13,9 +13,15 @@ const waiting = new Set<(granted: boolean) => void>();
 let shuttingDown = false;
 
 let readCache = new Map<string, { value: unknown[]; expires: number }>();
+// Concurrent and back-to-back board reads share one result; doneAt is null while the read runs.
+let sharedBoards = new Map<string, { promise: Promise<unknown>; doneAt: number | null }>();
+const sharedBoardMs = 3_000;
+// Last bot comment per item version, so a closed item's text is read once.
+const commentCache = new Map<string, string | null>();
 
 export function clearReadCache() {
   readCache = new Map();
+  sharedBoards = new Map();
 }
 
 export function stopAll() {
@@ -100,9 +106,10 @@ type Entry = Message | { kind: 'tool'; name: string; state?: string | null };
 type Item = {
   uid: string; number: number; title: string; status: string; owner: { botId: string };
   chat?: { id: string }; lastActivityAt?: number; question?: { eventId: string };
+  lastEventId?: string; closedAt?: number | null; closeNote?: string | null; doneMeans?: string | null; wait?: { text?: string | null } | null;
 };
 type Event = {
-  id: string;
+  id: string; kind?: string; actor?: { kind?: string };
   data: {
     text?: string;
     ask?: { context?: unknown; questions: { prompt?: unknown; options: { label: string; detail?: unknown }[]; recommended?: unknown }[] };
@@ -125,8 +132,18 @@ function validChats(chats: Chat[] | null): chats is Chat[] {
 const newestFirst = (a: { lastActivityAt?: number | null }, b: { lastActivityAt?: number | null }) =>
   (b.lastActivityAt ?? -Infinity) - (a.lastActivityAt ?? -Infinity);
 
-const boardStatuses = ['needs_you', 'in_progress', 'planned'];
+const boardStatuses = ['needs_you', 'in_progress', 'waiting', 'planned'];
+// Closed items older than this never reach the board; the app picks today out of the rest.
+const doneWindowMs = 48 * 3600_000;
+const donePageLimit = 5; // ponytail: 250 closed items per bot is enough for 48h; page further if a bot closes more.
+export const activityRowCap = { waiting: 10, working: 20, done: 100 };
 export const boardSessionLimit = 20;
+
+// Result lines come from Markdown: drop emphasis, code ticks and line-leading heading/bullet marks.
+function plain(value: unknown) {
+  return typeof value === 'string'
+    ? value.replace(/\*\*|__|`/g, '').replace(/^\s*(#+|[-*+]|\d+\.)\s+/gm, '') : value;
+}
 
 function label(value: unknown, limit = 80) {
   if (typeof value !== 'string') return '';
@@ -334,6 +351,52 @@ export function createOrca(orcaBin: string, summaryId: string | undefined, signa
     return items;
   }
 
+  // Closed items come newest change first and can be re-commented after closing, so read until the
+  // listing is older than the window, then order by closing time.
+  async function recentDone(bot: Bot, now: number) {
+    const cutoff = now - doneWindowMs;
+    const found: Item[] = [];
+    let cursor: string | undefined;
+    for (let i = 0; i < donePageLimit; i++) {
+      const page: { items: Item[]; nextCursor?: string } = await read(
+        'bot', 'item', 'list', `--bot=${bot.name}`, '--status', 'done', '--limit', '50', ...(cursor ? ['--cursor', cursor] : [])
+      );
+      found.push(...page.items.filter(item => typeof item.closedAt === 'number' && item.closedAt >= cutoff));
+      const last = page.items.at(-1);
+      if (!page.nextCursor || !last || (last.lastActivityAt ?? last.closedAt ?? 0) < cutoff) break;
+      cursor = page.nextCursor;
+    }
+    return found;
+  }
+
+  /** The newest comment a bot wrote on the item, as one line. */
+  async function lastBotComment(uid: string, version: string | undefined) {
+    const key = `${uid}:${version ?? ''}`;
+    if (version && commentCache.has(key)) return commentCache.get(key)!;
+    let text: string | null = null;
+    let cursor: string | undefined;
+    for (let i = 0; i < 5; i++) {
+      const page = await read<{ events: Event[]; nextCursor?: string }>(
+        'bot', 'item', 'show', `--id=${uid}`, ...(cursor ? ['--after', cursor] : []));
+      for (const event of page.events) {
+        if (event.kind === 'commented' && event.actor?.kind === 'bot' && typeof event.data.text === 'string') {
+          text = label(plain(event.data.text), 100) || text;
+        }
+      }
+      if (!page.nextCursor) break;
+      cursor = page.nextCursor;
+    }
+    if (version) {
+      if (commentCache.size >= 500) commentCache.delete(commentCache.keys().next().value!);
+      commentCache.set(key, text);
+    }
+    return text;
+  }
+
+  async function itemResult(item: Item) {
+    return label(plain(item.closeNote), 100) || (await lastBotComment(item.uid, item.lastEventId).catch(() => null));
+  }
+
   function sessionsFor(bot: Bot, work: ActiveWork | undefined) {
     if (!work) return [];
     const owner = { bot: bot.name };
@@ -380,6 +443,54 @@ export function createOrca(orcaBin: string, summaryId: string | undefined, signa
     return page.item.owner.botId === bot.id ? { page, show } : null;
   }
 
+  async function buildBoard() {
+    const bots = await listBots();
+    const now = Date.now();
+    const [activity, avatars, lists, dones] = await Promise.all([
+      activeWorkByBot(), readMascots(signal), Promise.all(bots.map(openItems)),
+      // One failed read makes the whole closed list unknown (null), which the app tells apart from none.
+      Promise.all(bots.map(bot => recentDone(bot, now))).catch(() => null)
+    ]);
+    const sessions = await boardSessions(bots, activity, avatars);
+    signal.throwIfAborted();
+    const tasks = lists.flatMap((items, i) => items.map(item => ({
+      bot: bots[i].name, avatar: avatars.get(bots[i].id) ?? null, number: item.number,
+      title: label(item.title, 120), status: item.status, chatId: item.chat?.id ?? null,
+      lastActivityAt: item.lastActivityAt ?? null, result: label(item.wait?.text, 100) || null
+    })));
+    tasks.sort((a, b) => boardStatuses.indexOf(a.status) - boardStatuses.indexOf(b.status) || newestFirst(a, b));
+    // Counted before the board's 30-row cap; each group then has its own row cap.
+    const waiting = tasks.filter(task => task.status === 'needs_you');
+    const working = tasks.filter(task => task.status === 'in_progress' || task.status === 'waiting');
+    let doneRows: unknown[] | null = null;
+    let doneCount = 0;
+    if (dones) {
+      const closed = dones.flatMap((items, i) => items.map(item => ({ bot: bots[i], item })))
+        .sort((a, b) => b.item.closedAt! - a.item.closedAt!);
+      doneCount = closed.length;
+      doneRows = await Promise.all(closed.slice(0, activityRowCap.done).map(async ({ bot, item }) => ({
+        bot: bot.name, avatar: avatars.get(bot.id) ?? null, number: item.number,
+        title: label(item.title, 120), chatId: item.chat?.id ?? null, closedAt: item.closedAt!,
+        result: await itemResult(item)
+      })));
+    }
+    signal.throwIfAborted();
+    return {
+      updatedAt: Date.now(),
+      bots: bots.map((bot, i) => {
+        const activeWork = activeWorkTitle(activity.get(bot.name));
+        return { id: bot.id, name: bot.name, avatar: avatars.get(bot.id) ?? null, paused: bot.paused,
+          working: activeWork !== null, activeWork, needsYou: lists[i].filter(item => item.status === 'needs_you').length };
+      }),
+      sessions, tasks: tasks.slice(0, 30),
+      activity: {
+        waiting: { count: waiting.length, rows: waiting.slice(0, activityRowCap.waiting) },
+        working: { count: working.length, rows: working.slice(0, activityRowCap.working) },
+        done: doneRows && { count: doneCount, rows: doneRows }
+      }
+    };
+  }
+
   return {
     listBots,
     installedAgents,
@@ -403,13 +514,25 @@ export function createOrca(orcaBin: string, summaryId: string | undefined, signa
         const chats = await listChats(bot).catch(() => null);
         return validChats(chats) ? chats : null;
       }));
-      const [lists, activity, chats] = await Promise.all([readEachBot(openItems), activityRequest, chatsRequest]);
-      const waiting = lists.map(items => items.filter(item => item.status === 'needs_you'));
+      // The newest closed item per bot (read in the same serial pass), so a completion shows up
+      // even when no open item changed. One failed read leaves the whole digest unknown.
+      let doneFailed = false;
+      const [lists, activity, chats] = await Promise.all([readEachBot(async bot => {
+        const open = await openItems(bot);
+        const page: { items: Item[] } | null = await read<{ items: Item[] }>(
+          'bot', 'item', 'list', `--bot=${bot.name}`, '--status', 'done', '--limit', '1').catch(() => null);
+        if (!page) doneFailed = true;
+        return { open, head: page?.items.map(item => [bot.name, item.number, item.closedAt ?? null, item.lastEventId ?? null]) ?? [] };
+      }), activityRequest, chatsRequest]);
+      const done = doneFailed ? null : lists.flatMap(list => list.head);
+      const openLists = lists.map(list => list.open);
+      const waiting = openLists.map(items => items.filter(item => item.status === 'needs_you'));
       return {
-        board: lists.flatMap((items, i) => items.map(item =>
+        board: openLists.flatMap((items, i) => items.map(item =>
           [bots[i].name, item.number, item.status, item.lastActivityAt ?? null, item.title, item.chat?.id ?? null])),
         items: waiting.flatMap((items, i) => items.map(item =>
           [bots[i].name, item.number, item.status, item.lastActivityAt ?? null])),
+        done,
         // Bot home worktrees from the same worktree ps read, so watching tabs adds no CLI call.
         homes: activity && bots.flatMap(bot => {
           const home = activity.get(bot.name)?.home;
@@ -429,28 +552,20 @@ export function createOrca(orcaBin: string, summaryId: string | undefined, signa
         })
       };
     },
-    async board() {
-      const bots = await listBots();
-      const [activity, avatars, lists] = await Promise.all([
-        activeWorkByBot(), readMascots(signal), Promise.all(bots.map(openItems))
-      ]);
-      const sessions = await boardSessions(bots, activity, avatars);
-      signal.throwIfAborted();
-      const tasks = lists.flatMap((items, i) => items.map(item => ({
-        bot: bots[i].name, avatar: avatars.get(bots[i].id) ?? null, number: item.number,
-        title: label(item.title, 120), status: item.status, chatId: item.chat?.id ?? null,
-        lastActivityAt: item.lastActivityAt ?? null
-      })));
-      tasks.sort((a, b) => boardStatuses.indexOf(a.status) - boardStatuses.indexOf(b.status) || newestFirst(a, b));
-      return {
-        updatedAt: Date.now(),
-        bots: bots.map((bot, i) => {
-          const activeWork = activeWorkTitle(activity.get(bot.name));
-          return { id: bot.id, name: bot.name, avatar: avatars.get(bot.id) ?? null, paused: bot.paused,
-            working: activeWork !== null, activeWork, needsYou: lists[i].filter(item => item.status === 'needs_you').length };
-        }),
-        sessions, tasks: tasks.slice(0, 30)
+    board() {
+      const hit = sharedBoards.get(orcaBin);
+      const fresh = hit && (hit.doneAt === null || performance.now() - hit.doneAt < sharedBoardMs);
+      const own = () => {
+        const promise = buildBoard();
+        const entry = { promise, doneAt: null as number | null };
+        sharedBoards.set(orcaBin, entry);
+        promise.then(() => { entry.doneAt = performance.now(); }, () => {
+          if (sharedBoards.get(orcaBin) === entry) sharedBoards.delete(orcaBin);
+        });
+        return promise;
       };
+      // A shared read that was cut short by its own request is retried here.
+      return fresh ? (hit.promise as ReturnType<typeof buildBoard>).catch(() => own()) : own();
     },
     async bots() {
       const bots = await listBots();
@@ -589,9 +704,10 @@ export function createOrca(orcaBin: string, summaryId: string | undefined, signa
           page = await show(page.nextCursor);
         }
       }
+      const result = (item.status === 'done' ? await itemResult(item) : null) || label(item.wait?.text, 100) || null;
       return {
         bot: bot.name, number: item.number, title: item.title, status: item.status,
-        chatId: item.chat?.id ?? null, question
+        chatId: item.chat?.id ?? null, result, question
       };
     },
     async summary() {

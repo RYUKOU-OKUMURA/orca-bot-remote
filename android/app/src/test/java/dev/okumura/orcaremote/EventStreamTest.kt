@@ -49,15 +49,15 @@ class EventStreamTest {
         assertNull(change())
     }
 
-    @Test fun taskEventsRefreshTaskScreensAndLegacyBoardEventsDoNot() {
+    @Test fun taskEventsRefreshTaskScreensAndBoardEventsOnlyTheStrip() {
         fun affected(json: String) = ScreenUpdates.entries.filter {
             it.affected(checkNotNull(StreamEvent("change", json).changes()))
         }
-        assertEquals(listOf(ScreenUpdates.TASKS), affected(
+        assertEquals(listOf(ScreenUpdates.TASKS, ScreenUpdates.BOARD), affected(
             """{"at":2,"items":false,"summary":false,"bots":false,"board":true,"memoTasks":true}""",
         ))
-        assertTrue(affected("""{"at":2,"items":false,"summary":false,"bots":false,"board":true}""").isEmpty())
-        assertEquals(listOf(ScreenUpdates.BOTS, ScreenUpdates.CHATS, ScreenUpdates.ITEMS), affected(
+        assertEquals(listOf(ScreenUpdates.BOARD), affected("""{"at":2,"items":false,"summary":false,"bots":false,"board":true}"""))
+        assertEquals(listOf(ScreenUpdates.BOTS, ScreenUpdates.CHATS, ScreenUpdates.ITEMS, ScreenUpdates.BOARD), affected(
             """{"at":2,"items":true,"summary":false,"bots":false,"board":true}""",
         ))
     }

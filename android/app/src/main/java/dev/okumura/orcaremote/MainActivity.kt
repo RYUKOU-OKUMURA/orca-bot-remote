@@ -302,7 +302,11 @@ private fun RemoteApp(
         }
         composable<ConversationRoute> { entry ->
             val (bot, chatId, title) = entry.toRoute<ConversationRoute>()
-            if (api != null) ConversationScreen(api, meta, bot, chatId, title, entry.savedStateHandle, back, openSettings)
+            if (api != null) ConversationScreen(
+                api, meta, bot, chatId, title, entry.savedStateHandle, back, openSettings,
+                { itemBot, number -> nav.navigate(ItemRoute(itemBot, number)) },
+                { nav.navigate(ItemsRoute) },
+            )
         }
         composable<ItemsRoute> { entry ->
             val answered by entry.savedStateHandle.getStateFlow(Answered, false).collectAsState()
