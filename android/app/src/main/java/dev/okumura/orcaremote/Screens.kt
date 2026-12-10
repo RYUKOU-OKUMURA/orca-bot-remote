@@ -954,8 +954,7 @@ internal fun ItemScreen(
                             val enabled = !sender.sending && sender.result == null
                             if (index == question.recommended) {
                                 Button(onClick, Modifier.fillMaxWidth(), enabled, shape = MaterialTheme.shapes.medium) {
-                                    Text(label, style = MaterialTheme.typography.bodyLarge)
-                                    Text("　おすすめ", style = MaterialTheme.typography.labelLarge)
+                                    Text("$label（おすすめ）", style = MaterialTheme.typography.bodyLarge)
                                 }
                             } else {
                                 OrcaOutlinedButton(onClick, Modifier.fillMaxWidth(), enabled) {
