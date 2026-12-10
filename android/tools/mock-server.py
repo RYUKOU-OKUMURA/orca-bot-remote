@@ -95,6 +95,16 @@ MESSAGES = {
                     "明日の朝なら開店前に見てもらいやすくなります。"
                 ),
             },
+            {"kind": "message", "role": "user", "text": (
+                "──── From: ORCA_SESSION_ID:8AA7C62A (orca_session_id:8aa7c62a) (handoff) ────\n"
+                "Subject: 週末のお知らせの下書きを確認してください\n"
+                "下書きができました。公開時間は夕方か朝のどちらかです。\n"
+                "[Reply: orca orchestration reply --id msg_1 --body \"...\"]\n"
+                "────────────────────────────────────────\n\n"
+                "[Orca: if this needs an answer, give it on the item with `orca bot item comment <n> --text '...'`.]")},
+            {"kind": "message", "role": "assistant", "text": "NO_REPLY"},
+            {"kind": "message", "role": "user", "text": "夕方で進めて。[Orca: ってメモが見えるのは直したい]"},
+            {"kind": "message", "role": "assistant", "text": "夕方で進めます。"},
         ],
     ),
     REVIEW_ID: (
