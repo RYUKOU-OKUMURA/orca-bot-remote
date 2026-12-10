@@ -5,7 +5,7 @@ import type { MemoTask } from './tasks.ts';
 
 type BotDetails = { row: unknown[]; sessions: unknown[][] };
 type Snapshot = {
-  items?: string; summary?: number | null; bots?: string; board?: string; sessions?: string; memoTasks?: string;
+  items?: string; summary?: number | null; bots?: string; board?: string; done?: string; sessions?: string; memoTasks?: string;
   botDetails?: Map<string, BotDetails>;
   /** Bot ID → its PC tab chat IDs, sorted and joined. */
   tabs?: Map<string, string>;
@@ -97,6 +97,7 @@ export function createEvents(orcaBin: string, summaryId: string | undefined, rea
       tabs: tabSets,
       memoTasks: freshTasks ? memoTasks : previous.memoTasks,
       board: rows ? digest(rows.board) : previous.board,
+      done: rows?.done ? digest(rows.done) : previous.done,
       sessions: knownBots && JSON.stringify(knownBots.flatMap(bot => bot.sessions).slice(0, boardSessionLimit)),
       items: rows ? digest(rows.items) : previous.items,
       bots: knownBots && digest(knownBots.map(bot => bot.row)),
@@ -111,6 +112,8 @@ export function createEvents(orcaBin: string, summaryId: string | undefined, rea
       // Only chat lists follow PC tab changes; notifications and widgets ignore this flag.
       chats: previous.tabs !== undefined && tabSets !== undefined && tabDigest(previous.tabs) !== tabDigest(tabSets)
     };
+    // A completion alone changes the board's closed list.
+    if (previous.done !== undefined && previous.done !== next.done) changes.board = true;
     // The board response carries memoTasks, so clients that only watch board still refresh it.
     if (changes.memoTasks) changes.board = true;
     // Bot changes already refresh the board. Session titles can change independently.

@@ -193,6 +193,9 @@ test('one poller broadcasts only changed fields and retains good values across C
   // Assigning a bot alone is a change too.
   writeFileSync(tasksFile, JSON.stringify({ version: 1, tasks: [{ id: 'a', title: 'Botが追加', done: false, createdAt: 1, bot: 'メインBot' }] }));
   await expectChange(false, false, false, true, true);
+  // A completion alone, with no open item changing, flags board.
+  writeFileSync(bin + '.done-result', JSON.stringify({ items: [{ number: 12, closedAt: 5, lastEventId: 'e9' }] }));
+  await expectChange(false, false, false, true);
   writeFileSync(tasksFile, '{broken');
   const unchanged = polls();
   await until(() => polls() >= unchanged + 2);
