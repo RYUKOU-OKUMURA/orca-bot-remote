@@ -265,7 +265,7 @@ internal fun MainScreen(
     }
     val id = shown
     if (id == null) {
-        Page(MainBotName, action = { IconButton(onClick = openBots) { OrcaIcon(R.drawable.ic_bots, "Bot一覧") } }, onTitleClick = openChats) { modifier ->
+        Page(MainBotName, action = { QuotaButton(api); IconButton(onClick = openBots) { OrcaIcon(R.drawable.ic_bots, "Bot一覧") } }, onTitleClick = openChats) { modifier ->
             val error = chats.error
             if (error != null) LoadError(chats, error, settings, modifier)
             else if (chats.data == null) Box(modifier, contentAlignment = Alignment.Center) { CircularProgressIndicator() }
@@ -286,7 +286,7 @@ internal fun MainScreen(
         ConversationScreen(
             api, meta, MainBotName, id, MainBotName, destination, back = null, settings, openItem, openItems,
             onTitleClick = openChats,
-            leadingAction = { IconButton(onClick = openBots) { OrcaIcon(R.drawable.ic_bots, "Bot一覧") } },
+            leadingAction = { QuotaButton(api); IconButton(onClick = openBots) { OrcaIcon(R.drawable.ic_bots, "Bot一覧") } },
             // The chat is gone (or the list is newer): pick again; with none left the empty state offers a new one.
             historyNotFound = {
                 scope.launch {

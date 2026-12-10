@@ -171,6 +171,15 @@ internal fun explainRequest(bot: String, number: Long, title: String, question: 
 data class LatestSummary(val summary: Summary? = null)
 
 @Serializable
+data class Quota(val display: String = "used", val providers: List<QuotaProvider> = emptyList())
+
+@Serializable
+data class QuotaProvider(val id: String, val name: String, val plan: String? = null, val windows: List<QuotaWindow>)
+
+@Serializable
+data class QuotaWindow(val group: String? = null, val minutes: Int, val usedPercent: Int, val resetsAt: Long? = null)
+
+@Serializable
 data class Summary(val runAt: Long? = null, val content: String, val bot: String, val chatId: String? = null)
 
 internal val apiJson = Json {
@@ -432,6 +441,7 @@ internal class OrcaApi(
     suspend fun items(): Items = get("items")
     suspend fun item(bot: String, number: Long): ItemDetail = get("items", bot, number.toString())
     suspend fun summary(): LatestSummary = get("summary")
+    suspend fun quota(): Quota = get("quota")
 
     suspend fun commands(bot: String, chatId: String): ChatCommands =
         get("bots", bot, "chats", chatId, "commands", commands = true)
