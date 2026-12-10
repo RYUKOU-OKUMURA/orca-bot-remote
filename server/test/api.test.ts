@@ -652,7 +652,10 @@ test('判断待ちの詳細は現在の質問イベントから本文と選択�
   const get = await openApi(t);
   assert.deepEqual(await get(`/api/items/${bot}/7`), {
     bot: 'メインBot', number: 7, title: '判断待ち', status: 'needs_you', chatId: 'chat-7',
-    question: { text: 'どちらにしますか？', options: ['進める', '保留'] }
+    question: {
+      text: 'どちらにしますか？', options: ['進める', '保留'],
+      prompt: 'どちらにしますか？', reason: '理由です', recommended: 0
+    }
   });
   assert.deepEqual(await get(`/api/items/${bot}/1`), {
     bot: 'メインBot', number: 1, title: '完了済み', status: 'done', chatId: null, question: null

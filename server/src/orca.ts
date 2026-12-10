@@ -103,7 +103,7 @@ type Item = {
 };
 type Event = {
   id: string;
-  data: { text?: string; ask?: { questions: { options: { label: string }[] }[] } };
+  data: { text?: string; ask?: { context?: string; questions: { prompt?: string; options: { label: string }[]; recommended?: number }[] } };
 };
 type Run = {
   trigger: string; status: string; scheduledFor: number; chatSessionId?: string;
@@ -551,16 +551,26 @@ export function createOrca(orcaBin: string, summaryId: string | undefined, signa
       let { page } = resolved;
       const { item } = page;
 
-      let question: { text: string; options: string[] } | null = null;
+      let question: {
+        text: string; options: string[]; prompt: string | null; reason: string | null; recommended: number | null;
+      } | null = null;
       if (item.question) {
         const eventId = item.question.eventId;
         while (true) {
           const event = page.events.find(event => event.id === eventId);
           if (event) {
             if (typeof event.data.text === 'string') {
+              const ask = event.data.ask;
+              const only = ask?.questions.length === 1 ? ask.questions[0] : undefined;
+              const recommended = only?.recommended;
               question = {
                 text: event.data.text,
-                options: event.data.ask?.questions.flatMap(q => q.options.map(option => option.label)) ?? []
+                options: ask?.questions.flatMap(q => q.options.map(option => option.label)) ?? [],
+                // The one-line question and the reason are shown apart; the full text stays for older clients.
+                prompt: ask?.questions.map(q => q.prompt).filter(Boolean).join('\n') || null,
+                reason: ask?.context?.trim() || null,
+                recommended: Number.isInteger(recommended) && recommended! >= 0 && recommended! < only!.options.length
+                  ? recommended! : null
               };
             }
             break;
