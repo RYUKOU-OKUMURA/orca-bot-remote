@@ -250,4 +250,48 @@ class MessagePresentationTest {
         // identical content stays unique
         assertEquals(2, entryKeys(listOf(m("A"), m("A"))).toSet().size)
     }
+
+    @Test
+    fun typedByOwnerIsAlwaysOwnerInFullWhateverTheText() {
+        for (text in listOf(
+            "[Orca: この文言が画面に出ている]",
+            "[Orca: a]\n[Orca: b]\n",
+            "$header\nSubject: 再現手順\n本文\n[Reply: orca orchestration reply --id x]\n────",
+        )) {
+            val p = presentMessage("user", text, typed = true)
+            assertEquals(text, MessageKind.OWNER, p.kind)
+            assertEquals(text, text.trim(), p.body.trim())
+        }
+        // Without the mark (older server) the shape rules still apply.
+        assertEquals(MessageKind.NOTE, presentMessage("user", "[Orca: この文言が画面に出ている]").kind)
+    }
+
+    @Test
+    fun noReplyInsideCodeOrIndentedStaysInReply() {
+        val indented = "定数値は次のとおりです。\n    NO_REPLY"
+        assertEquals(indented, presentMessage("assistant", indented).body)
+        val fenced = "例:\n```\nNO_REPLY"
+        assertEquals(fenced, presentMessage("assistant", fenced).body)
+        val closed = "例:\n```\nx\n```\nNO_REPLY"
+        assertEquals("例:\n```\nx\n```", presentMessage("assistant", closed).body)
+        val tilde = "例:\n~~~\nNO_REPLY"
+        assertEquals(tilde, presentMessage("assistant", tilde).body)
+        assertEquals("返事", presentMessage("assistant", "返事\nNO_REPLY\n").body)
+    }
+
+    @Test
+    fun entryKeysUseStableIdWhenServerGivesOne() {
+        fun m(t: String, id: String?) = Entry.Message("user", t, id = id)
+        val keys = entryKeys(listOf(m("同じ本文", "orca:1"), m("別", null), m("同じ本文", "orca:2")))
+        assertEquals(listOf("iorca:1", "m" + "user:" + "別".hashCode() + "#1", "iorca:2"), keys)
+        // The same mail arriving again does not take over the old row's state.
+        assertEquals("iorca:1", entryKeys(listOf(m("同じ本文", "orca:1"), m("同じ本文", "orca:9")))[0])
+    }
+
+    @Test
+    fun entryParsesIdAndTypedAndToleratesOldServer() {
+        val withMark = apiJson.decodeFromString<Entry>("""{"kind":"message","role":"user","text":"x","id":"orca:1","typed":true}""")
+        assertEquals(Entry.Message("user", "x", id = "orca:1", typed = true), withMark)
+        assertEquals(Entry.Message("user", "x"), apiJson.decodeFromString<Entry>("""{"kind":"message","role":"user","text":"x"}"""))
+    }
 }

@@ -16,8 +16,8 @@ private const val replyPrefix = "[Reply: orca orchestration reply"
 private val ownerMetadata = Regex("^orcaTabId: structured-agent-session-[^\\r\\n]+(?>\\r\\n|\\r|\\n){2}")
 
 // With the images shown inline, the transcript's "[image]" placeholder lines are noise.
-internal fun presentMessage(role: String, text: String, hasImages: Boolean = false): MessagePresentation {
-    val message = presentText(role, text)
+internal fun presentMessage(role: String, text: String, hasImages: Boolean = false, typed: Boolean = false): MessagePresentation {
+    val message = if (typed) typedByOwner(text) else presentText(role, text)
     if (!hasImages) return message
     val body = message.body.lines().filterNot { it.trim() == "[image]" }.joinToString("\n")
     return message.copy(body = body.trim('\n', '\r'))
@@ -30,12 +30,22 @@ private val leadingNote = Regex("^\\s*\\[Orca:[^\\]]*]")
 /** The bot's "nothing to say" answer is not worth a row. */
 internal fun isSilentReply(role: String, text: String) = role == "assistant" && text.trim() == "NO_REPLY"
 
+/** Drops a final line that is exactly NO_REPLY, unindented and outside any code fence; anything else is the reply's own text. */
+internal fun withoutTrailingNoReply(text: String): String {
+    val lines = text.trimEnd().lines()
+    if (lines.last().trimEnd() != "NO_REPLY") return text
+    val fences = lines.dropLast(1).count { line ->
+        line.takeWhile { it == ' ' }.length <= 3 && line.trimStart(' ').let { it.startsWith("```") || it.startsWith("~~~") }
+    }
+    return if (fences % 2 == 1) text else lines.dropLast(1).joinToString("\n").trimEnd()
+}
+
+/** What the owner typed is always shown in full, whatever it looks like. */
+private fun typedByOwner(text: String) = MessagePresentation(MessageKind.OWNER, "あなた", ownerMetadata.replaceFirst(text, ""))
+
 private fun presentText(role: String, text: String): MessagePresentation {
     if (role == "assistant") {
-        // A reply that ends with the bot's "nothing more to say" line loses only that line.
-        val trimmed = text.trimEnd()
-        val body = if (trimmed.lines().last().trim() == "NO_REPLY") trimmed.lines().dropLast(1).joinToString("\n").trimEnd() else text
-        return MessagePresentation(MessageKind.OTHER, "Bot", body)
+        return MessagePresentation(MessageKind.OTHER, "Bot", withoutTrailingNoReply(text))
     }
     if (role != "user") return MessagePresentation(MessageKind.OTHER, role, text)
 
@@ -81,7 +91,7 @@ internal fun entryKeys(entries: List<Entry>): List<String> {
     val seen = HashMap<String, Int>()
     return entries.asReversed().map { entry ->
         val base = when (entry) {
-            is Entry.Message -> "m${entry.role}:${entry.text.hashCode()}"
+            is Entry.Message -> entry.id?.let { return@map "i$it" } ?: "m${entry.role}:${entry.text.hashCode()}"
             is Entry.Tool -> "t${entry.name}"
         }
         "$base#${seen.merge(base, 1, Int::plus)}"

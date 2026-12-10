@@ -845,7 +845,7 @@ private fun PendingBubble(message: PendingMessage, state: PendingState, reason: 
 
 @Composable
 private fun MessageBubble(message: Entry.Message, fetchImage: ImageFetcher, openImage: (ChatImageRef) -> Unit) {
-    val presentation = remember(message) { presentMessage(message.role, message.text, message.images.isNotEmpty()) }
+    val presentation = remember(message) { presentMessage(message.role, message.text, message.images.isNotEmpty(), message.typed) }
     if (presentation.kind == MessageKind.MAIL || presentation.kind == MessageKind.NOTE) {
         FoldedMessage(presentation)
         return

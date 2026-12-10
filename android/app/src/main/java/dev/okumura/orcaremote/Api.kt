@@ -80,7 +80,11 @@ data class ActiveWorker(val title: String, val tool: String? = null)
 sealed interface Entry {
     @Serializable
     @SerialName("message")
-    data class Message(val role: String, val text: String, val images: List<ChatImageRef> = emptyList()) : Entry
+    data class Message(
+        val role: String, val text: String, val images: List<ChatImageRef> = emptyList(),
+        /** Stable id and "the owner typed this", both from a server that can read them; absent on older servers. */
+        val id: String? = null, val typed: Boolean = false,
+    ) : Entry
 
     @Serializable
     @SerialName("tool")
