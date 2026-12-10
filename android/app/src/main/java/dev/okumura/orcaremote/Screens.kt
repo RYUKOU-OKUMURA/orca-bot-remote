@@ -48,6 +48,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -89,6 +90,7 @@ internal fun Page(
     action: @Composable () -> Unit = {},
     snackbar: SnackbarHostState? = null,
     container: Color = MaterialTheme.colorScheme.background,
+    onTitleClick: (() -> Unit)? = null,
     content: @Composable (Modifier) -> Unit,
 ) {
     Scaffold(
@@ -101,10 +103,11 @@ internal fun Page(
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = container),
                     title = {
                         Text(
-                            title,
+                            if (onTitleClick != null) "$title ▾" else title,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.semantics { heading() },
+                            modifier = Modifier.semantics { heading() }
+                                .then(if (onTitleClick != null) Modifier.clickable(onClick = onTitleClick) else Modifier),
                         )
                     },
                     navigationIcon = {
@@ -244,6 +247,7 @@ internal fun MainScreen(
     isCurrent: Boolean,
     settings: () -> Unit,
     openBots: () -> Unit,
+    openChats: () -> Unit,
     openItem: (String, Long) -> Unit,
     openItems: () -> Unit,
     fallBack: () -> Unit,
@@ -253,19 +257,28 @@ internal fun MainScreen(
     var chatId by rememberSaveable { mutableStateOf<String?>(null) }
     val found = chats.data?.let { explainChat(it.chats) }
     LaunchedEffect(found?.id) { if (chatId == null && found != null) chatId = found.id }
+    // The chat list screen picks a chat by writing it here; this screen writes the shown one back.
+    val picked by destination.getStateFlow<String?>(MainChatKey, null).collectAsState()
+    LaunchedEffect(picked) { if (picked != null) chatId = picked }
     // Not while another screen is opening on top: falling back would pop it away too.
-    LaunchedEffect(chats.data, chats.error, isCurrent) {
-        if (isCurrent && chatId == null && (chats.error != null || (chats.data != null && found == null))) fallBack()
+    // A failed read stays here with a retry: leaving would strand the user on the bot list, with no way back.
+    LaunchedEffect(chats.data, isCurrent) {
+        if (isCurrent && chatId == null && chats.data != null && found == null) fallBack()
     }
     val id = chatId
     LaunchedEffect(id) { destination[MainChatKey] = id }
     if (id == null) {
-        Page(MainBotName) { modifier -> Box(modifier, contentAlignment = Alignment.Center) { CircularProgressIndicator() } }
+        Page(MainBotName, action = { IconButton(onClick = openBots) { OrcaIcon(R.drawable.ic_bots, "Bot一覧") } }) { modifier ->
+            val error = chats.error
+            if (error != null) LoadError(chats, error, settings, modifier)
+            else Box(modifier, contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+        }
         return
     }
     val scope = rememberCoroutineScope()
     ConversationScreen(
         api, meta, MainBotName, id, MainBotName, destination, back = null, settings, openItem, openItems,
+        onTitleClick = openChats,
         leadingAction = { IconButton(onClick = openBots) { OrcaIcon(R.drawable.ic_bots, "Bot一覧") } },
         // The saved chat is gone (or the list is newer): pick again, and only if that fails too show the bot list.
         historyNotFound = {
@@ -287,6 +300,7 @@ internal fun HomeScreen(
     successShown: () -> Unit,
     refreshCounts: Boolean,
     countsRefreshStarted: () -> Unit,
+    back: (() -> Unit)?,
     settings: () -> Unit,
     openBot: (String) -> Unit,
     openItems: () -> Unit,
@@ -333,6 +347,7 @@ internal fun HomeScreen(
     }
     Page(
         "Bots",
+        back,
         action = { IconButton(onClick = settings) { OrcaIcon(R.drawable.ic_settings, "設定") } },
         snackbar = snackbar,
         container = MaterialTheme.colorScheme.surfaceContainer,
@@ -605,6 +620,7 @@ internal fun ConversationScreen(
     settings: () -> Unit,
     openItem: (String, Long) -> Unit = { _, _ -> },
     openItems: () -> Unit = {},
+    onTitleClick: (() -> Unit)? = null,
     leadingAction: @Composable () -> Unit = {},
     historyNotFound: () -> Unit = {},
 ) {
@@ -681,7 +697,7 @@ internal fun ConversationScreen(
         }
     }
     viewing?.let { ImageViewer(it, fetchImage) { viewing = null } }
-    Page(title, back = back?.let { { if (!sender.sending) it() } }, snackbar = snackbar, action = {
+    Page(title, back = back?.let { { if (!sender.sending) it() } }, snackbar = snackbar, onTitleClick = onTitleClick, action = {
         leadingAction()
         OrcaTextButton(onClick = {
             model.refresh()
