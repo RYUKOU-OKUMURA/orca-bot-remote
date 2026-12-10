@@ -741,10 +741,10 @@ internal fun ConversationScreen(
                             PendingBubble(message, PendingState.SENT,
                                 if (model.error != null) "会話の更新に失敗" else null)
                         }
-                        // ponytail: keyed by position so a fold stays open as newer entries arrive; the key shifts only if the read window slides.
+                        val keys = entryKeys(result.entries)
                         items(result.entries.withIndex().filterNot { (_, entry) ->
                             entry is Entry.Message && isSilentReply(entry.role, entry.text)
-                        }.reversed(), key = { it.index }) { (_, entry) ->
+                        }.reversed(), key = { keys[it.index] }) { (_, entry) ->
                             when (entry) {
                                 is Entry.Message -> MessageBubble(entry, fetchImage, openImage)
                                 is Entry.Tool -> Row(
@@ -860,8 +860,13 @@ private fun MessageBubble(message: Entry.Message, fetchImage: ImageFetcher, open
 private fun FoldedMessage(presentation: MessagePresentation) {
     var open by remember { mutableStateOf(false) }
     Column {
-        FoldHeader(listOfNotNull(presentation.heading, presentation.subject).joinToString(" · "), null, open) { open = !open }
-        if (open) MarkdownText(presentation.body)
+        // Closed: one ellipsized line. Open: the full subject, then the body.
+        FoldHeader(if (open) presentation.heading else listOfNotNull(presentation.heading, presentation.subject).joinToString(" · "),
+            null, open) { open = !open }
+        if (open) {
+            presentation.subject?.let { SelectionContainer { Text(it, Modifier.padding(horizontal = 8.dp), style = MaterialTheme.typography.titleSmall) } }
+            MarkdownText(presentation.body)
+        }
     }
 }
 

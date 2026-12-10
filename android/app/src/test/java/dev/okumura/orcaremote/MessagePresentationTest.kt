@@ -184,4 +184,70 @@ class MessagePresentationTest {
         assert(!isSilentReply("user", "NO_REPLY"))
         assert(!isSilentReply("assistant", "NO_REPLY ではなく返事です"))
     }
+
+    private val note1 = "[Orca: if this needs an answer, give it on the item with `orca bot item comment <n> --text '...'`.]"
+    private val note2 = "[Orca: Item 101 is In progress; carry on.]"
+    private val header = "──── From: STRUCTWORKER_5E1396DD (structworker_5e1396dd) (worker_done) ────"
+
+    @Test
+    fun ownerTextAfterNoteOnSameLineIsNeverHidden() {
+        for (text in listOf(
+            "[Orca: メモ] この設定を前に戻して [至急]",
+            "[Orca: メモ] この設定を前に戻して",
+            "[Orca: メモ]\n\nこの設定を前に戻して",
+        )) assertEquals(text, MessageKind.OWNER, presentMessage("user", text).kind)
+        assertEquals("[Orca: メモ] この設定を前に戻して [至急]", presentMessage("user", "[Orca: メモ] この設定を前に戻して [至急]").body)
+    }
+
+    @Test
+    fun mailWithLeadingNotesIsMailAndNotesGoInside() {
+        val shapes = listOf(
+            "$note1\n\n$header\nSubject: 完了\n本文",
+            "$note1\n$note2\n\n$header\nSubject: 完了\n本文",
+            "$note1$header\nSubject: 完了\n本文",
+        )
+        for (text in shapes) {
+            val p = presentMessage("user", text)
+            assertEquals(text, MessageKind.MAIL, p.kind)
+            assertEquals("完了", p.subject)
+            assert(p.body.contains("[Orca: if this needs an answer") && p.body.contains("本文"))
+        }
+    }
+
+    @Test
+    fun multiLineNotesOnlyAreNote() {
+        val p = presentMessage("user", "$note1\n$note2\n")
+        assertEquals(MessageKind.NOTE, p.kind)
+        assertEquals("$note1\n$note2", p.body)
+    }
+
+    @Test
+    fun ownerQuoteAfterNoteStaysOwner() {
+        val text = "$note1\n\n<<<\nこのまま配信して\n>>>"
+        assertEquals(MessageKind.OWNER, presentMessage("user", text).kind)
+    }
+
+    @Test
+    fun trailingNoReplyLineIsDroppedFromReply() {
+        assertEquals("入れ直しました。", presentMessage("assistant", "入れ直しました。\n\nNO_REPLY").body)
+        assertEquals("入れ直しました。", presentMessage("assistant", "入れ直しました。\nNO_REPLY \n\n").body)
+        assertEquals("NO_REPLY ではなく返事", presentMessage("assistant", "NO_REPLY ではなく返事").body)
+        assertEquals("返事\nNO_REPLYの話", presentMessage("assistant", "返事\nNO_REPLYの話").body)
+        assert(isSilentReply("assistant", "\n\n NO_REPLY \n"))
+    }
+
+    @Test
+    fun entryKeysFollowContentWhenWindowShifts() {
+        fun m(t: String) = Entry.Message("user", t)
+        val a = m("A"); val b = m("B"); val c = m("C"); val d = m("D")
+        val tool = Entry.Tool("x", "done")
+        val before = listOf(a, b, tool, c)
+        val after = listOf(b, tool, c, d)
+        val kb = entryKeys(before); val ka = entryKeys(after)
+        assertEquals(kb[1], ka[0])
+        assertEquals(kb[3], ka[2])
+        assertEquals(4, ka.toSet().size)
+        // identical content stays unique
+        assertEquals(2, entryKeys(listOf(m("A"), m("A"))).toSet().size)
+    }
 }

@@ -24,18 +24,32 @@ internal fun presentMessage(role: String, text: String, hasImages: Boolean = fal
 }
 
 // The transcript carries only role and text, so mail and Orca notes are recognised by their fixed shapes.
-// A user message is a note only when the whole text is one "[Orca: …]" line; anything else stays the owner's.
-private val orcaNote = Regex("^\\[Orca:[^\\r\\n]*]$")
+// Only "[Orca: …]" up to its first "]" counts as a note. If anything other than mail follows, the whole text stays the owner's.
+private val leadingNote = Regex("^\\s*\\[Orca:[^\\]]*]")
 
 /** The bot's "nothing to say" answer is not worth a row. */
 internal fun isSilentReply(role: String, text: String) = role == "assistant" && text.trim() == "NO_REPLY"
 
 private fun presentText(role: String, text: String): MessagePresentation {
-    if (role == "user" && orcaNote.matches(text.trim())) return MessagePresentation(MessageKind.NOTE, "内部メモ", text.trim())
-    if (role != "user") {
-        return MessagePresentation(MessageKind.OTHER, if (role == "assistant") "Bot" else role, text)
+    if (role == "assistant") {
+        // A reply that ends with the bot's "nothing more to say" line loses only that line.
+        val trimmed = text.trimEnd()
+        val body = if (trimmed.lines().last().trim() == "NO_REPLY") trimmed.lines().dropLast(1).joinToString("\n").trimEnd() else text
+        return MessagePresentation(MessageKind.OTHER, "Bot", body)
     }
-    val lines = text.lines()
+    if (role != "user") return MessagePresentation(MessageKind.OTHER, role, text)
+
+    var rest = text
+    val notes = mutableListOf<String>()
+    while (true) {
+        val note = leadingNote.find(rest) ?: break
+        notes += note.value.trim()
+        rest = rest.substring(note.range.last + 1)
+    }
+    rest = rest.trimStart()
+    if (notes.isNotEmpty() && rest.isEmpty()) return MessagePresentation(MessageKind.NOTE, "内部メモ", notes.joinToString("\n"))
+
+    val lines = rest.lines()
     val type = mailHeader.matchEntire(lines.first())?.groupValues?.get(1)
     if (type == null) {
         return MessagePresentation(MessageKind.OWNER, "あなた", ownerMetadata.replaceFirst(text, ""))
@@ -57,7 +71,19 @@ private fun presentText(role: String, text: String): MessagePresentation {
     return MessagePresentation(
         kind = MessageKind.MAIL,
         heading = "メール（$type）",
-        body = body.joinToString("\n"),
+        body = (notes + body.joinToString("\n")).joinToString("\n").trim('\n'),
         subject = subjectLine?.removePrefix("Subject:")?.trim()?.takeIf { it.isNotEmpty() },
     )
+}
+
+/** Stable keys for a conversation's entries: same content keeps its key when the read window shifts. Counted from the newest. */
+internal fun entryKeys(entries: List<Entry>): List<String> {
+    val seen = HashMap<String, Int>()
+    return entries.asReversed().map { entry ->
+        val base = when (entry) {
+            is Entry.Message -> "m${entry.role}:${entry.text.hashCode()}"
+            is Entry.Tool -> "t${entry.name}"
+        }
+        "$base#${seen.merge(base, 1, Int::plus)}"
+    }.asReversed()
 }
