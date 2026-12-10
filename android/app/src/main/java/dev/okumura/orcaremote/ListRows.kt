@@ -40,6 +40,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
 @Composable
@@ -136,9 +137,12 @@ internal fun ChatRow(
 
 /** Collapsible "▸ label (N件)" heading for a list's secondary section. */
 @Composable
-internal fun FoldHeader(label: String, count: Int?, expanded: Boolean, modifier: Modifier = Modifier, toggle: () -> Unit) = Text(
+internal fun FoldHeader(
+    label: String, count: Int?, expanded: Boolean, modifier: Modifier = Modifier, inset: Dp = 8.dp, toggle: () -> Unit,
+) = Text(
     (if (expanded) "▾ " else "▸ ") + label + (count?.let { " (${it}件)" } ?: ""),
-    modifier.fillMaxWidth().clickable { toggle() }.padding(OrcaInset).semantics { heading() },
+    modifier.fillMaxWidth().clip(MaterialTheme.shapes.small).clickable { toggle() }
+        .heightIn(min = 48.dp).padding(horizontal = inset, vertical = 12.dp).semantics { heading() },
     style = MaterialTheme.typography.titleSmall,
     color = MaterialTheme.colorScheme.onSurfaceVariant,
 )
@@ -174,8 +178,6 @@ internal fun ListRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (unread) Box(Modifier.size(8.dp).background(MaterialTheme.colorScheme.primary, CircleShape)
-                    .semantics { contentDescription = "未読" })
                 Text(
                     title,
                     fontWeight = if (unread) FontWeight.Bold else null,
@@ -187,6 +189,8 @@ internal fun ListRow(
                 caption?.let {
                     Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
+                if (unread) Box(Modifier.size(8.dp).background(MaterialTheme.colorScheme.primary, CircleShape)
+                    .semantics { contentDescription = "未読" })
             }
             work?.let { WorkingBadge(it) }
             subtitle?.let {

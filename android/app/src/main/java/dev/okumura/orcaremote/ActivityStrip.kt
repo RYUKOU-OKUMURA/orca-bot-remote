@@ -87,13 +87,13 @@ internal fun ActivityStrip(
     val maxList = minOf(240, (LocalConfiguration.current.screenHeightDp * 0.3f).toInt()).dp
     val colors = MaterialTheme.colorScheme
     Column(Modifier.fillMaxWidth()) {
-        FlowRow(Modifier.fillMaxWidth().padding(horizontal = OrcaInset), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+        FlowRow(Modifier.fillMaxWidth().padding(horizontal = OrcaInset), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
             for ((group, view) in groups) {
                 val count = view.count
                 Text(
                     "${group.label} $count",
                     Modifier.clickable(enabled = count > 0) { chosen = if (open == group) null else group }
-                        .semantics { selected = open == group }.padding(vertical = 10.dp),
+                        .heightIn(min = 48.dp).semantics { selected = open == group }.padding(vertical = 12.dp),
                     style = MaterialTheme.typography.labelLarge,
                     color = when {
                         count == 0 -> colors.onSurfaceVariant
@@ -111,8 +111,8 @@ internal fun ActivityStrip(
                 for (row in view.rows) {
                     Row(
                         Modifier.fillMaxWidth().clickable { openItem(row.bot, row.number) }
-                            .padding(horizontal = OrcaInset, vertical = 8.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically,
+                            .heightIn(min = 48.dp).padding(horizontal = OrcaInset, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(OrcaGap), verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Image(painterResource(boardIcon(row.avatar)), row.bot, Modifier.size(28.dp).clip(CircleShape))
                         Column(Modifier.weight(1f)) {
@@ -128,7 +128,7 @@ internal fun ActivityStrip(
                     // Only waiting items have a list screen to go on to.
                     Text("ほか ${view.hidden}件", Modifier.fillMaxWidth()
                         .then(if (group == StripGroup.WAITING) Modifier.clickable(onClick = openItems) else Modifier)
-                        .padding(horizontal = OrcaInset, vertical = 10.dp),
+                        .padding(horizontal = OrcaInset, vertical = 12.dp),
                         style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                 }
             }

@@ -67,6 +67,7 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -225,9 +226,8 @@ private fun LoadError(
     ) {
         Text(error.text, color = MaterialTheme.colorScheme.error)
         when (error) {
-            ApiError.UNAUTHORIZED -> Button(onClick = settings) { Text("設定を開く") }
-            else -> Button(
-                shape = MaterialTheme.shapes.medium,
+            ApiError.UNAUTHORIZED -> OrcaButton(onClick = settings) { Text("設定を開く") }
+            else -> OrcaButton(
                 onClick = if (error == ApiError.CONNECTION) retryWithPermission else retry,
                 enabled = !model.loading,
             ) { Text("再試行") }
@@ -359,7 +359,7 @@ internal fun HomeScreen(
                             true
                         })
                     },
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                    contentPadding = OrcaRowListPadding,
                 ) {
                     val botList = bots.data
                     if (botList?.isEmpty() == true) item { Text("Bot が見つかりません", Modifier.padding(OrcaInset)) }
@@ -480,7 +480,7 @@ internal fun ChatsScreen(
             ListRow(
                 title = "新しく頼む",
                 onClick = openNewChat,
-                modifier = Modifier.padding(ListPadding),
+                modifier = Modifier.padding(OrcaRowListPadding),
                 leading = { OrcaIcon(R.drawable.ic_new, tint = MaterialTheme.colorScheme.primary) },
             )
             DataContent(Modifier.weight(1f).fillMaxWidth(), model, settings) { result ->
@@ -508,7 +508,7 @@ internal fun LazyListScope.chatGroups(
 ) {
     items(groups.open, key = { keyPrefix + it.id }) { row(it) }
     if (groups.history.isNotEmpty()) item(key = keyPrefix + "header:history") {
-        FoldHeader("履歴", groups.history.size, showHistory, headerModifier, toggleHistory)
+        FoldHeader("履歴", groups.history.size, showHistory, headerModifier, toggle = toggleHistory)
     }
     if (showHistory) items(groups.history, key = { keyPrefix + it.id }) { row(it) }
 }
@@ -749,37 +749,38 @@ internal fun ConversationScreen(
                     }
                 }
                 if (model.data != null) {
-                    // Switches without touching the draft, attachments or skills; the slash command path rewrites the draft.
-                    ChatOptionChips(
-                        catalog?.options,
-                        // While the catalog reloads, the effort list may still belong to the previous model.
-                        enabled = !switching && !commands.loading && !sender.sending && sender.result == null &&
-                            !sender.deliveryUncertain && sender.chat?.reading != true,
-                    ) { name, value ->
-                        switching = true
-                        scope.launch {
-                            val option = if (name == "model") catalog?.options?.model else catalog?.options?.effort
-                            val label = option?.labelOf(value) ?: value
-                            val message = try {
-                                api.runCommand(bot, chatId, name, value)
-                                if (name == "model") "モデルを $label に変更しました" else "推論強度を $label に変更しました"
-                            } catch (failure: ApiFailure) {
-                                val what = if (name == "model") "モデル" else "推論強度"
-                                "${what}を変更できませんでした: " + when (failure.error) {
-                                    ApiError.CONFLICT -> "このチャットは閉じています"
-                                    ApiError.BAD_REQUEST -> "選択肢を選び直してください"
-                                    ApiError.UNKNOWN_RESULT -> "変わったか確認できません。更新して確かめてください"
-                                    else -> failure.error.text
+                    ConversationInput(sender, catalog, busy = switching, chips = { chipsModifier ->
+                        // Switches without touching the draft, attachments or skills; the slash command path rewrites the draft.
+                        ChatOptionChips(
+                            catalog?.options, chipsModifier,
+                            // While the catalog reloads, the effort list may still belong to the previous model.
+                            enabled = !switching && !commands.loading && !sender.sending && sender.result == null &&
+                                !sender.deliveryUncertain && sender.chat?.reading != true,
+                        ) { name, value ->
+                            switching = true
+                            scope.launch {
+                                val option = if (name == "model") catalog?.options?.model else catalog?.options?.effort
+                                val label = option?.labelOf(value) ?: value
+                                val message = try {
+                                    api.runCommand(bot, chatId, name, value)
+                                    if (name == "model") "モデルを $label に変更しました" else "推論強度を $label に変更しました"
+                                } catch (failure: ApiFailure) {
+                                    val what = if (name == "model") "モデル" else "推論強度"
+                                    "${what}を変更できませんでした: " + when (failure.error) {
+                                        ApiError.CONFLICT -> "このチャットは閉じています"
+                                        ApiError.BAD_REQUEST -> "選択肢を選び直してください"
+                                        ApiError.UNKNOWN_RESULT -> "変わったか確認できません。更新して確かめてください"
+                                        else -> failure.error.text
+                                    }
+                                } finally {
+                                    switching = false
+                                    // Also after a failure: the switch may have landed even when the reply was lost.
+                                    commands.refresh(afterCurrent = true)
                                 }
-                            } finally {
-                                switching = false
-                                // Also after a failure: the switch may have landed even when the reply was lost.
-                                commands.refresh(afterCurrent = true)
+                                snackbar.showSnackbar(message)
                             }
-                            snackbar.showSnackbar(message)
                         }
-                    }
-                    ConversationInput(sender, catalog, busy = switching) { cmd, confirmed ->
+                    }) { cmd, confirmed ->
                         sender.submit(sender.draft, confirmed) {
                             api.runCommand(bot, chatId, cmd.name, cmd.argument)
                             when (cmd.name) {
@@ -1021,32 +1022,32 @@ internal fun ItemScreen(
                     if (question.questions.isEmpty()) {
                         // Older servers send only the full text; show it whole with the labels.
                         MarkdownText(question.text)
-                        if (canAnswer) question.options.forEach { label ->
-                            OrcaOutlinedButton({ choose(label) }, Modifier.fillMaxWidth(), enabled) {
-                                Text(label, style = MaterialTheme.typography.bodyLarge)
+                        if (canAnswer) Column(verticalArrangement = Arrangement.spacedBy(OrcaChoiceGap)) {
+                            question.options.forEach { label ->
+                                OrcaOutlinedButton({ choose(label) }, Modifier.fillMaxWidth(), enabled) { ChoiceLabel(label) }
                             }
                         }
                     }
                     val several = question.questions.size > 1
                     question.questions.forEach { ask ->
-                        if (ask.prompt.isNotBlank()) {
-                            Text(ask.prompt, style = if (several) MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineSmall)
-                        }
-                        if (canAnswer) ask.options.forEachIndexed { index, option ->
-                            val text = answerText(ask, option.label, several)
-                            if (index == ask.recommended) {
-                                Button({ choose(text) }, Modifier.fillMaxWidth(), enabled, shape = MaterialTheme.shapes.medium) {
-                                    Text("${option.label}（おすすめ）", style = MaterialTheme.typography.bodyLarge)
-                                }
-                            } else {
-                                OrcaOutlinedButton({ choose(text) }, Modifier.fillMaxWidth(), enabled) {
-                                    Text(option.label, style = MaterialTheme.typography.bodyLarge)
+                        // A question and its choices read as one block; the page's 16dp gap separates blocks.
+                        Column(verticalArrangement = Arrangement.spacedBy(OrcaChoiceGap)) {
+                            if (ask.prompt.isNotBlank()) {
+                                Text(ask.prompt, Modifier.padding(bottom = 4.dp),
+                                    style = if (several) MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineSmall)
+                            }
+                            if (canAnswer) ask.options.forEachIndexed { index, option ->
+                                val text = answerText(ask, option.label, several)
+                                if (index == ask.recommended) {
+                                    OrcaButton({ choose(text) }, Modifier.fillMaxWidth(), enabled) { ChoiceLabel("${option.label}（おすすめ）") }
+                                } else {
+                                    OrcaOutlinedButton({ choose(text) }, Modifier.fillMaxWidth(), enabled) { ChoiceLabel(option.label) }
                                 }
                             }
                         }
                     }
                     if (hasReasonContent(question)) {
-                        FoldHeader("理由", null, reasonOpen) { reasonOpen = !reasonOpen }
+                        FoldHeader("理由", null, reasonOpen, inset = 0.dp) { reasonOpen = !reasonOpen }
                         if (reasonOpen) {
                             question.reason?.let { MarkdownText(it) }
                             // Details stay with their own question: the same label can recur in several.
@@ -1081,6 +1082,7 @@ internal fun ItemScreen(
                             }
                         },
                         enabled = !explaining && !sender.sending,
+                        flush = true,
                     ) { Text("よく分からん") }
                     explainError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 }
@@ -1101,6 +1103,7 @@ internal fun ItemScreen(
                     OrcaTextButton(
                         onClick = { openChat(item.bot, chatId, item.title) },
                         enabled = !sender.sending,
+                        flush = true,
                     ) { Text("このチャットを開く") }
                 }
             }
@@ -1126,7 +1129,7 @@ internal fun SummaryScreen(
                     Text(summary.bot, color = orcaAccentText, style = MaterialTheme.typography.labelLarge)
                     MarkdownText(summary.content)
                     summary.chatId?.let { chatId ->
-                        Button(onClick = { openChat(summary.bot, chatId, summary.bot) }, shape = MaterialTheme.shapes.medium) {
+                        OrcaButton(onClick = { openChat(summary.bot, chatId, summary.bot) }) {
                             Text("このチャットを開く")
                         }
                     }
@@ -1135,6 +1138,11 @@ internal fun SummaryScreen(
         }
     }
 }
+
+private val OrcaChoiceGap = 8.dp
+
+@Composable
+private fun ChoiceLabel(text: String) = Text(text, textAlign = TextAlign.Center, style = MaterialTheme.typography.bodyLarge)
 
 @Composable
 internal fun DetailContent(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
@@ -1183,8 +1191,7 @@ internal fun SendButton(
             sender.submit(text, resendConfirmed = true)
         }
     }
-    Button(
-        shape = MaterialTheme.shapes.medium,
+    OrcaButton(
         onClick = {
             focus.clearFocus()
             if (onClick != null) onClick()
@@ -1260,12 +1267,12 @@ private fun EntryList(
     content: LazyListScope.() -> Unit,
 ) {
     if (empty) {
-        Text(emptyText, Modifier.padding(20.dp))
+        Text(emptyText, Modifier.padding(OrcaInset))
     } else {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = ListPadding,
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            contentPadding = OrcaRowListPadding,
+            verticalArrangement = Arrangement.spacedBy(4.dp),
             content = content,
         )
     }

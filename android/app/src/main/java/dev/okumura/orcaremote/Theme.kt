@@ -2,7 +2,10 @@ package dev.okumura.orcaremote
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.material3.Button
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
@@ -76,6 +79,12 @@ private val OrcaShapes = Shapes(
 internal val OrcaInset = 16.dp
 internal val OrcaGap = 12.dp
 
+/** Gap between a screen's sections; items inside a section keep [OrcaInset]. */
+internal val OrcaSection = 32.dp
+
+/** Lists of ListRow: the row's own 8dp padding brings its icon to the same 16dp edge as the page title. */
+internal val OrcaRowListPadding = PaddingValues(8.dp)
+
 private val OrcaType = Typography().run {
     copy(
         bodyLarge = bodyLarge.copy(fontSize = 18.sp, lineHeight = 28.sp, letterSpacing = 0.sp),
@@ -98,6 +107,23 @@ internal fun OrcaTheme(content: @Composable () -> Unit) {
     )
 }
 
+/** Every button in the app shares one height so stacked choices, forms and the composer line up. */
+private val OrcaButtonHeight = 52.dp
+
+@Composable
+internal fun OrcaButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    content: @Composable RowScope.() -> Unit,
+) = Button(
+    onClick = onClick,
+    modifier = modifier.heightIn(min = OrcaButtonHeight),
+    enabled = enabled,
+    shape = MaterialTheme.shapes.medium,
+    content = content,
+)
+
 @Composable
 internal fun OrcaOutlinedButton(
     onClick: () -> Unit,
@@ -108,7 +134,7 @@ internal fun OrcaOutlinedButton(
     val colors = MaterialTheme.colorScheme
     OutlinedButton(
         onClick = onClick,
-        modifier = modifier,
+        modifier = modifier.heightIn(min = OrcaButtonHeight),
         enabled = enabled,
         shape = MaterialTheme.shapes.medium,
         colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.onSurface),
@@ -117,17 +143,20 @@ internal fun OrcaOutlinedButton(
     )
 }
 
+/** [flush] drops the side padding so a link sits on the page's 16dp edge instead of 12dp inside it. */
 @Composable
 internal fun OrcaTextButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    flush: Boolean = false,
     content: @Composable RowScope.() -> Unit,
 ) {
     TextButton(
         onClick = onClick,
-        modifier = modifier,
+        modifier = modifier.heightIn(min = 48.dp),
         enabled = enabled,
+        contentPadding = if (flush) PaddingValues(vertical = 8.dp) else ButtonDefaults.TextButtonContentPadding,
         colors = ButtonDefaults.textButtonColors(contentColor = orcaAccentText),
         content = content,
     )
