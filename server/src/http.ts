@@ -17,6 +17,7 @@ const CHAT_IMAGE = /^\/api\/bots\/([^/]+)\/chats\/([^/]+)\/images\/([^/]+)$/;
 const ITEMS = /^\/api\/items$/;
 const ITEM = /^\/api\/items\/([^/]+)\/([^/]+)$/;
 const ANSWER = /^\/api\/items\/([^/]+)\/([^/]+)\/answer$/;
+const QUOTA = /^\/api\/quota$/;
 const SUMMARY = /^\/api\/summary$/;
 const BOT_OPTIONS = /^\/api\/bots\/([^/]+)\/options$/;
 const TASK = /^\/api\/tasks\/([^/]+)$/;
@@ -137,9 +138,9 @@ function readJson(request: IncomingMessage, signal: AbortSignal, maxBodyBytes: n
 }
 
 export function createApi({ orcaBin, digest, summaryId, write = createOrcaWrite(), shutdownSignal, appDir,
-  pollIntervalMs, keepaliveIntervalMs, tasksFile, chatImages = createChatImages() }: {
+  pollIntervalMs, keepaliveIntervalMs, tasksFile, profileDir, chatImages = createChatImages() }: {
   orcaBin: string; digest: Buffer; summaryId?: string; write?: OrcaWrite; shutdownSignal?: AbortSignal; appDir?: string;
-  pollIntervalMs?: number; keepaliveIntervalMs?: number; tasksFile?: string;
+  pollIntervalMs?: number; keepaliveIntervalMs?: number; tasksFile?: string; profileDir?: string;
   chatImages?: ReturnType<typeof createChatImages>;
 }, requestTimeoutMs = 55_000) {
   const appRelease = createAppRelease(appDir);
@@ -212,6 +213,7 @@ export function createApi({ orcaBin, digest, summaryId, write = createOrcaWrite(
     const answer = ANSWER.exec(path);
     const bots = BOTS.test(path);
     const items = ITEMS.test(path);
+    const quota = QUOTA.test(path);
     const summary = SUMMARY.test(path);
     const board = path === '/api/board';
     const health = path === '/api/health';
@@ -230,6 +232,7 @@ export function createApi({ orcaBin, digest, summaryId, write = createOrcaWrite(
     else if (item) logPath = '/api/items/:bot/:number';
     else if (answer) logPath = '/api/items/:bot/:number/answer';
     else if (summary) logPath = '/api/summary';
+    else if (quota) logPath = '/api/quota';
     else {
       logPath = 'unknown';
       return send(404, notFound);
@@ -316,6 +319,7 @@ export function createApi({ orcaBin, digest, summaryId, write = createOrcaWrite(
       if (bots) return send(200, { bots: await orca.bots() });
       if (items) return send(200, { items: await orca.items() });
       if (summary) return send(200, { summary: await orca.summary() });
+      if (quota) return send(200, await orca.quota(profileDir));
 
       const chatId = action ? decode(action[2]) : '';
       if (action && !uuid.test(chatId)) return send(404, notFound);

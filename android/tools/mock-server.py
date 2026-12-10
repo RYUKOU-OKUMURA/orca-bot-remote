@@ -33,6 +33,17 @@ SUMMARY = {
     "bot": BOT,
     "chatId": HOME_ID,
 }
+QUOTA = {"display": "used", "providers": [
+    {"id": "claude", "name": "Claude Code", "plan": "max_5x", "windows": [
+        {"group": None, "minutes": 300, "usedPercent": 36, "resetsAt": START_MS + 130 * 60_000},
+        {"group": None, "minutes": 10080, "usedPercent": 28, "resetsAt": START_MS + 5 * 86_400_000},
+        {"group": "Fable", "minutes": 10080, "usedPercent": 5, "resetsAt": START_MS + 5 * 86_400_000}]},
+    {"id": "codex", "name": "Codex", "plan": "prolite", "windows": [
+        {"group": None, "minutes": 10080, "usedPercent": 25, "resetsAt": START_MS + 4 * 86_400_000}]},
+    {"id": "antigravity", "name": "Antigravity", "plan": None, "windows": [
+        {"group": "Gemini", "minutes": 10080, "usedPercent": 93, "resetsAt": START_MS + 2 * 86_400_000},
+        {"group": "Gemini", "minutes": 300, "usedPercent": 11, "resetsAt": START_MS + 20 * 60_000},
+        {"group": "Claude/GPT", "minutes": 10080, "usedPercent": 0, "resetsAt": None}]}]}
 BOT_FIXTURES = {
     BOT: ("全体の進行と相談", "A1"),
     "文字起こし担当": ("音声を文章に", "T1"),
@@ -427,6 +438,8 @@ class MockHandler(BaseHTTPRequestHandler):
                             {"prompt": "写真は付けますか？", "options": [{"label": "付ける"}, {"label": "付けない"}]}]}}
                 case ["api", "summary"]:
                     data = {"summary": SUMMARY}
+                case ["api", "quota"]:
+                    data = QUOTA
                 case ["api", "items", _, _, "answer"]:
                     self.method_not_allowed("POST")
                     return
@@ -468,7 +481,7 @@ class MockHandler(BaseHTTPRequestHandler):
             case ["api", "items", name, "7", "answer"] if name == BOT:
                 operation = "answer"
                 chat_id = REVIEW_ID
-            case ["api", "bots" | "items" | "summary" | "board"] | ["api", "items", _, _]:
+            case ["api", "bots" | "items" | "summary" | "board" | "quota"] | ["api", "items", _, _]:
                 self.method_not_allowed("GET")
                 return
             case _:

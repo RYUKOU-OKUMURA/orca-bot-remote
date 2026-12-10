@@ -1639,3 +1639,73 @@ test('Bot のエージェントとモデル選択肢を返し、モデルが取�
   assert.equal(wrong.status, 405);
   assert.equal(wrong.headers.get('allow'), 'GET');
 });
+
+test('quota は ok の提供元だけを表示に要る値で返し、設定の使用/残りに従う', async t => {
+  const dir = mkdtempSync(join(tokenDir, 'quota-'));
+  const settingsFile = join(dir, 'orca-data.json');
+  const profileDir = dir;
+  writeFileSync(settingsFile, JSON.stringify({ ui: { usagePercentageDisplay: 'remaining' } }));
+  const server = createApi({
+    ...readConfig({ HOST: '100.113.115.59', TOKEN_FILE: join(tokenDir, 'token'), ORCA_BIN: orcaBin }),
+    write: createOrcaWrite(join(tokenDir, 'missing-device')), profileDir
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(async () => { server.close(); server.closeAllConnections(); await once(server, 'close'); });
+  const get = (path: string, status = 200) => fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}${path}`, {
+    headers: { Authorization: `Bearer ${token}` }
+  }).then(async r => { assert.equal(r.status, status); return r.json(); });
+
+  const body = await get('/api/quota');
+  assert.equal(JSON.stringify(body).includes('LEAK-CANARY'), false);
+  assert.deepEqual(body, {
+    display: 'left',
+    providers: [
+      { id: 'claude', name: 'Claude Code', plan: 'max_5x', windows: [
+        { group: null, label: null, minutes: 300, usedPercent: 36, resetsAt: 1 },
+        { group: null, label: null, minutes: 10080, usedPercent: 28, resetsAt: 2 },
+        { group: 'Fable', label: null, minutes: 10080, usedPercent: 5, resetsAt: 2 }
+      ] },
+      { id: 'codex', name: 'Codex', plan: null, windows: [{ group: null, label: null, minutes: 10080, usedPercent: 25, resetsAt: 3 }] },
+      // The weekly row repeats the Gemini bucket, so only the buckets remain; a bucket of unknown length keeps its own name.
+      { id: 'antigravity', name: 'Antigravity', plan: null, windows: [
+        { group: 'Gemini', label: null, minutes: 10080, usedPercent: 93, resetsAt: 7 },
+        { group: 'Claude/GPT', label: null, minutes: 300, usedPercent: 0, resetsAt: null },
+        { group: 'Gemini', label: 'Daily', minutes: 0, usedPercent: 95, resetsAt: null }
+      ] },
+      { id: 'cursor', name: 'Cursor', plan: null, windows: [
+        { group: null, label: 'Cursor Models', minutes: 43200, usedPercent: 0, resetsAt: 9 },
+        { group: null, label: 'Plan', minutes: 43200, usedPercent: 0, resetsAt: 9 }
+      ] },
+      { id: 'zcode', name: 'Z.ai', plan: null, windows: [{ group: null, label: 'MCP', minutes: 43200, usedPercent: 4, resetsAt: 8 }] },
+      // Orca keeps the last values when a refresh fails, and so does the desktop.
+      { id: 'opencode-go', name: 'OpenCode Go', plan: null, windows: [{ group: null, label: null, minutes: 10080, usedPercent: 60, resetsAt: 6 }] }
+    ]
+  });
+  writeFileSync(settingsFile, 'not json');
+  assert.equal((await get('/api/quota')).display, 'used');
+});
+
+test('quota は Orca の取得に失敗すると 502 を返す', async t => {
+  const { bin } = recordOrcaCalls(t);
+  writeFileSync(`${bin}.fail-account`, '');
+  const get = await openApi(t, undefined, bin);
+  assert.equal((await get('/api/quota', 502)).error, 'orca_failed');
+});
+
+test('quota の使用/残りは SQLite が正本のプロファイルではそちらを読む', async t => {
+  const dir = mkdtempSync(join(tokenDir, 'profile-'));
+  writeFileSync(join(dir, 'orca-data.json'), JSON.stringify({ ui: { usagePercentageDisplay: 'used' } }));
+  writeFileSync(join(dir, 'profile-state.db.authority'), 'sqlite\n');
+  const db = join(dir, 'profile-state.db');
+  const sql = (value: string) => childProcess.execFileSync('/usr/bin/sqlite3', [db,
+    `create table if not exists profile_state_documents (domain text primary key, payload text);
+     replace into profile_state_documents values ('ui', '${JSON.stringify({ usagePercentageDisplay: value })}');`]);
+  sql('remaining');
+  const { readDisplay } = await import('../src/quota.ts');
+  assert.equal(await readDisplay(dir), 'left');
+  sql('used');
+  assert.equal(await readDisplay(dir), 'used');
+  rmSync(db);
+  assert.equal(await readDisplay(dir), 'used');
+});

@@ -4,6 +4,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { imageBudgetMs, textImageRefs, type ChatImage, type createChatImages } from './chat-images.ts';
 import type { OrcaWrite } from './orca-write.ts';
+import { readDisplay, toQuota } from './quota.ts';
 
 const maxOutputBytes = 4 * 1024 * 1024;
 const activeStops = new Set<() => Promise<void>>();
@@ -709,6 +710,10 @@ export function createOrca(orcaBin: string, summaryId: string | undefined, signa
         bot: bot.name, number: item.number, title: item.title, status: item.status,
         chatId: item.chat?.id ?? null, result, question
       };
+    },
+    async quota(settings?: string) {
+      const { rateLimits } = await read<{ rateLimits?: unknown }>('account', 'list');
+      return toQuota(rateLimits, await readDisplay(settings));
     },
     async summary() {
       if (!summaryId) return null;
