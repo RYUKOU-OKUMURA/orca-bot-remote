@@ -338,6 +338,21 @@ async function uploadFile(device: Device, call: Call, sessionId: string, upload:
   }
 }
 
+export async function readAgentChoices(call: Call) {
+  const result = await call<{ agents?: unknown }>('bots.agentChoices', {});
+  if (!Array.isArray(result?.agents) || !result.agents.every(id => typeof id === 'string')) {
+    throw new OrcaWriteError('orca_failed');
+  }
+  return result.agents as string[];
+}
+
+export async function readTabSessionIds(call: Call, worktree: string) {
+  const listing = await call<{ tabs?: unknown }>('session.tabs.list', { worktree });
+  if (!Array.isArray(listing?.tabs)) throw new OrcaWriteError('orca_failed');
+  return listing.tabs.flatMap((tab: { type?: unknown; sessionId?: unknown } | null) =>
+    tab?.type === 'agent-session' && typeof tab.sessionId === 'string' ? [tab.sessionId] : []).sort();
+}
+
 export function createOrcaWrite(file = DEVICE_FILE): OrcaWrite {
   const tabsCache = new Map<string, { ids: string[]; expires: number }>();
   function withChat<T>(chatId: string, signal: AbortSignal, run: (call: Call, sessionId: string, device: Device) => Promise<T>) {
@@ -399,11 +414,7 @@ export function createOrcaWrite(file = DEVICE_FILE): OrcaWrite {
       });
     },
     agentChoices(signal) {
-      return withOrcaDevice(readDevice(file), signal, async call => {
-        const result = await call<{ agents?: unknown }>('bots.agentChoices', {});
-        if (!Array.isArray(result?.agents) || !result.agents.every(id => typeof id === 'string')) throw new OrcaWriteError('orca_failed');
-        return result.agents as string[];
-      });
+      return withOrcaDevice(readDevice(file), signal, readAgentChoices);
     },
     modelCatalog(agent, signal) {
       return withOrcaDevice(readDevice(file), signal, call =>
@@ -457,10 +468,8 @@ export function createOrcaWrite(file = DEVICE_FILE): OrcaWrite {
       // One connection for every bot home; session.tabs.list only reads the tab strip.
       await withOrcaDevice(readDevice(file), budget, async call => {
         for (const worktree of missing) {
-          const listing = await call<{ tabs?: unknown }>('session.tabs.list', { worktree }).catch(() => null);
-          if (!Array.isArray(listing?.tabs)) continue;
-          const ids = listing.tabs.flatMap((tab: { type?: unknown; sessionId?: unknown } | null) =>
-            tab?.type === 'agent-session' && typeof tab.sessionId === 'string' ? [tab.sessionId] : []).sort();
+          const ids = await readTabSessionIds(call, worktree).catch(() => null);
+          if (!ids) continue;
           if (tabsCache.size >= 256) tabsCache.delete(tabsCache.keys().next().value!);
           tabsCache.set(worktree, { ids, expires: performance.now() + 3_000 });
           result.set(worktree, ids);

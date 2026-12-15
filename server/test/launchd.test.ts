@@ -184,3 +184,39 @@ for (const failure of ['mv', 'bootstrap']) {
       : ['print', 'bootout', 'print', 'print', 'bootstrap', 'print', 'bootstrap']);
   });
 }
+
+test('Orca 点検は読み取りの失敗を終了コード 1 で返し、CLI のエラー本文を出さない', darwin, t => {
+  const { home, env, script } = fixture(t);
+  const orca = join(home, 'orca');
+  script(orca, `case "$*" in
+    '--version') echo 1.4.310 ;;
+    'bot list --json') echo fake-secret >&2; exit 1 ;;
+    'worktree ps --json') echo '{"ok":true,"result":{"worktrees":[]}}' ;;
+    'account list --json') echo '{"ok":true,"result":{"rateLimits":{"codex":{"provider":"codex","status":"ok","weekly":{"usedPercent":7,"windowMinutes":10080}}}}}' ;;
+    *) exit 1 ;;
+  esac`);
+  const agentDir = join(home, 'Library/LaunchAgents');
+  const tokenDir = join(home, '.config/orca-bot-remote');
+  mkdirSync(agentDir, { recursive: true });
+  mkdirSync(tokenDir, { recursive: true });
+  writeFileSync(join(tokenDir, 'token'), 'test-token', { mode: 0o600 });
+  const profile = join(home, 'Library/Application Support/orca/profiles/local-default');
+  mkdirSync(profile, { recursive: true });
+  writeFileSync(join(profile, 'orca-data.json'), '{}');
+  const plist = execFileSync(install, ['--dry-run'], {
+    env: { ...env, NODE_BIN: process.execPath, ORCA_BIN: orca, SUMMARY_AUTOMATION_ID: 'test' }
+  });
+  const agent = join(agentDir, 'dev.okumura.orca-bot-remote.plist');
+  writeFileSync(agent, plist);
+  execFileSync('/usr/bin/plutil', ['-insert', 'EnvironmentVariables.ORCA_BIN', '-string', orca, agent]);
+
+  const result = spawnSync(process.execPath, [join(source, 'scripts/smoke-orca.ts')], {
+    env, encoding: 'utf8', timeout: 15_000
+  });
+  assert.equal(result.status, 1);
+  assert.match(result.stdout, /^Orca 1\.4\.310\n/);
+  assert.match(result.stdout, /本番設定.* OK/);
+  assert.match(result.stdout, /CLI.* NG/);
+  assert.match(result.stdout, /利用枠.* OK/);
+  assert.doesNotMatch(result.stdout + result.stderr, /fake-secret|test-token/);
+});
