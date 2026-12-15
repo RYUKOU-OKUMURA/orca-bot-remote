@@ -30,10 +30,11 @@ try {
   process.exitCode = 1;
 }
 
-async function check(label: string, run: () => unknown | Promise<unknown>) {
+async function check<T>(label: string, run: () => T | Promise<T>) {
   try {
-    await run();
+    const result = await run();
     console.log(`${label} OK`);
+    return result;
   } catch {
     console.log(`${label} NG`);
     process.exitCode = 1;
@@ -47,7 +48,7 @@ await check('本番設定（LaunchAgent・トークン）', () => {
 
 const signal = AbortSignal.timeout(60_000);
 const orca = createOrca(orcaBin, undefined, signal, performance.now() + 60_000);
-await check('CLI（bot list / bot chats / bot item list）', async () => {
+const worktree = await check('CLI（bot list / bot chats / bot item list / worktree ps）', async () => {
   const bots = await orca.listBots(false);
   if (!Array.isArray(bots) || !bots.length ||
       !bots.every(bot => typeof bot?.id === 'string' && bot.id && typeof bot.name === 'string' && bot.name &&
@@ -58,17 +59,22 @@ await check('CLI（bot list / bot chats / bot item list）', async () => {
   if (!Array.isArray(chats) || !chats.every(chat => typeof chat?.id === 'string' && typeof chat.home === 'boolean') ||
       !Array.isArray(items) || !items.every(item => typeof item?.uid === 'string' &&
         Number.isSafeInteger(item.number) && typeof item.status === 'string' && item.owner?.botId === bot.id)) throw new Error();
+  const worktrees = await orca.activeWorkByBot(true);
+  const homeWorktree = Array.from(worktrees.values()).find(work => work.home)?.home;
+  if (!homeWorktree) throw new Error();
+  return homeWorktree;
 });
 
-await check('ペアリング E2EE（session.tabs.list / bots.agentChoices）', async () => {
-  const worktrees = await orca.activeWorkByBot(true);
-  const worktree = Array.from(worktrees.values()).find(work => work.home)?.home;
-  if (!worktree) throw new Error();
-  await withOrcaDevice(readDevice(), AbortSignal.any([signal, AbortSignal.timeout(3000)]), async call => {
-    await readTabSessionIds(call, worktree);
-    await readAgentChoices(call);
-  });
-});
+const pairingLabel = 'ペアリング E2EE（session.tabs.list / bots.agentChoices）';
+if (worktree) {
+  await check(pairingLabel, () =>
+    withOrcaDevice(readDevice(), AbortSignal.any([signal, AbortSignal.timeout(3000)]), async call => {
+      await readTabSessionIds(call, worktree);
+      await readAgentChoices(call);
+    }));
+} else {
+  console.log(`${pairingLabel} SKIP（CLI 点検失敗）`);
+}
 
 await check('利用枠（account list・プロファイル設定）', async () => {
   const quota = await orca.quota(undefined, { strict: true });

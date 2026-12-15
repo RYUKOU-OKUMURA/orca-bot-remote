@@ -111,7 +111,7 @@ export async function readDisplay(dir = profileDir, { strict = false } = {}): Pr
     const timeout = new Promise<never>((_, reject) => {
       timer = setTimeout(() => reject(new Error('Orca の利用枠表示設定の読み取りがタイムアウトしました。')), 2500);
     });
-    return await Promise.race([readSetting(dir), timeout]);
+    return await Promise.race([readSetting(dir, strict), timeout]);
   } catch (error) {
     if (strict) throw error;
     return 'used';
@@ -120,9 +120,14 @@ export async function readDisplay(dir = profileDir, { strict = false } = {}): Pr
   }
 }
 
-async function readSetting(dir: string): Promise<Quota['display']> {
-  const authority = await readFile(join(dir, 'profile-state.db.authority'), 'utf8').catch(() => '');
-  const value = authority.trim() === 'sqlite' ? await sqliteDisplay(dir)
+async function readSetting(dir: string, strict: boolean): Promise<Quota['display']> {
+  const authority = (await readFile(join(dir, 'profile-state.db.authority'), 'utf8').catch(() => '')).trim();
+  // The smoke check requires the current profile store, even when an older JSON file is still present.
+  if (strict && authority !== 'sqlite') throw new Error('Orca の SQLite プロファイル設定が見つかりません。');
+  const value = authority === 'sqlite' ? await sqliteDisplay(dir)
     : (JSON.parse(await readFile(join(dir, 'orca-data.json'), 'utf8')) as { ui?: { usagePercentageDisplay?: unknown } }).ui?.usagePercentageDisplay;
+  if (strict && value !== 'used' && value !== 'remaining' && value !== 'left') {
+    throw new Error('Orca の利用枠表示設定の値が無効です。');
+  }
   return value === 'remaining' || value === 'left' ? 'left' : 'used';
 }

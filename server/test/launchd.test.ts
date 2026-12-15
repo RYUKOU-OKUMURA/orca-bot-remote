@@ -185,13 +185,20 @@ for (const failure of ['mv', 'bootstrap']) {
   });
 }
 
-test('Orca 点検は読み取りの失敗を終了コード 1 で返し、CLI のエラー本文を出さない', darwin, t => {
+test('Orca 点検は CLI とプロファイル設定の失敗を分類し、秘密を伏せて終了コード 1 を返す', darwin, t => {
   const { home, env, script } = fixture(t);
   const orca = join(home, 'orca');
   script(orca, `case "$*" in
     '--version') echo 1.4.310 ;;
-    'bot list --json') echo fake-secret >&2; exit 1 ;;
-    'worktree ps --json') echo '{"ok":true,"result":{"worktrees":[]}}' ;;
+    'bot list --json')
+      if [ -f "$HOME/bot-list-error" ]; then echo fake-secret >&2; exit 1; fi
+      echo '{"ok":true,"result":{"bots":[{"id":"fake","name":"fake","paused":false}]}}' ;;
+    'bot chats --bot=fake --json') echo '{"ok":true,"result":{"chats":[]}}' ;;
+    'bot item list --bot=fake --limit 100 --json') echo '{"ok":true,"result":{"items":[]}}' ;;
+    'worktree ps --json')
+      touch "$HOME/worktree-checked"
+      if [ -f "$HOME/worktree-error" ]; then echo fake-secret >&2; exit 1; fi
+      echo '{"ok":true,"result":{"worktrees":[]}}' ;;
     'account list --json') echo '{"ok":true,"result":{"rateLimits":{"codex":{"provider":"codex","status":"ok","weekly":{"usedPercent":7,"windowMinutes":10080}}}}}' ;;
     *) exit 1 ;;
   esac`);
@@ -202,7 +209,12 @@ test('Orca 点検は読み取りの失敗を終了コード 1 で返し、CLI �
   writeFileSync(join(tokenDir, 'token'), 'test-token', { mode: 0o600 });
   const profile = join(home, 'Library/Application Support/orca/profiles/local-default');
   mkdirSync(profile, { recursive: true });
-  writeFileSync(join(profile, 'orca-data.json'), '{}');
+  writeFileSync(join(profile, 'orca-data.json'), '{"ui":{"usagePercentageDisplay":"used"}}');
+  const authority = join(profile, 'profile-state.db.authority');
+  writeFileSync(authority, 'sqlite\n');
+  const sqlite = (sql: string) => execFileSync('/usr/bin/sqlite3', [join(profile, 'profile-state.db'), sql]);
+  sqlite(`CREATE TABLE profile_state_documents (domain TEXT, payload TEXT);
+    INSERT INTO profile_state_documents VALUES ('ui', '{"usagePercentageDisplay":"used"}');`);
   const plist = execFileSync(install, ['--dry-run'], {
     env: { ...env, NODE_BIN: process.execPath, ORCA_BIN: orca, SUMMARY_AUTOMATION_ID: 'test' }
   });
@@ -210,13 +222,38 @@ test('Orca 点検は読み取りの失敗を終了コード 1 で返し、CLI �
   writeFileSync(agent, plist);
   execFileSync('/usr/bin/plutil', ['-insert', 'EnvironmentVariables.ORCA_BIN', '-string', orca, agent]);
 
-  const result = spawnSync(process.execPath, [join(source, 'scripts/smoke-orca.ts')], {
-    env, encoding: 'utf8', timeout: 15_000
-  });
-  assert.equal(result.status, 1);
-  assert.match(result.stdout, /^Orca 1\.4\.310\n/);
-  assert.match(result.stdout, /本番設定.* OK/);
-  assert.match(result.stdout, /CLI.* NG/);
-  assert.match(result.stdout, /利用枠.* OK/);
-  assert.doesNotMatch(result.stdout + result.stderr, /fake-secret|test-token/);
+  function run() {
+    const result = spawnSync(process.execPath, [join(source, 'scripts/smoke-orca.ts')], {
+      env, encoding: 'utf8', timeout: 15_000
+    });
+    assert.equal(result.status, 1);
+    assert.match(result.stdout, /^Orca 1\.4\.310\n/);
+    assert.match(result.stdout, /本番設定.* OK/);
+    assert.doesNotMatch(result.stdout + result.stderr, /fake-secret|test-token/);
+    return result.stdout;
+  }
+
+  for (const marker of ['bot-list-error', 'worktree-error', null]) {
+    const markerFile = marker && join(home, marker);
+    if (markerFile) writeFileSync(markerFile, '');
+    const output = run();
+    const worktreeChecked = join(home, 'worktree-checked');
+    assert.equal(existsSync(worktreeChecked), marker !== 'bot-list-error');
+    rmSync(worktreeChecked, { force: true });
+    assert.match(output, /CLI.*worktree ps.* NG/);
+    assert.match(output, /ペアリング E2EE.* SKIP/);
+    assert.doesNotMatch(output, /ペアリング E2EE.* NG/);
+    assert.match(output, /利用枠.* OK/);
+    if (markerFile) rmSync(markerFile);
+  }
+
+  for (const payload of ['{"renamedUsagePercentageDisplay":"used"}', '{"usagePercentageDisplay":"unknown"}']) {
+    sqlite(`UPDATE profile_state_documents SET payload = '${payload}'`);
+    assert.match(run(), /利用枠.* NG/);
+  }
+  sqlite("DELETE FROM profile_state_documents");
+  assert.match(run(), /利用枠.* NG/);
+  sqlite(`INSERT INTO profile_state_documents VALUES ('ui', '{"usagePercentageDisplay":"used"}')`);
+  rmSync(authority);
+  assert.match(run(), /利用枠.* NG/);
 });
