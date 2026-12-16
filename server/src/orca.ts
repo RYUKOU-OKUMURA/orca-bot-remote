@@ -328,13 +328,17 @@ export function createOrca(orcaBin: string, summaryId: string | undefined, signa
     return chats.find(matches);
   }
 
+  function readItemPage(bot: Bot, cursor?: string, ...filters: string[]) {
+    return read<{ items: Item[]; nextCursor?: string }>(
+      'bot', 'item', 'list', `--bot=${bot.name}`, ...filters, '--limit', '100',
+      ...(cursor ? ['--cursor', cursor] : [])
+    );
+  }
+
   async function* itemPages(bot: Bot, ...filters: string[]) {
     let cursor: string | undefined;
     do {
-      const page: { items: Item[]; nextCursor?: string } = await read(
-        'bot', 'item', 'list', `--bot=${bot.name}`, ...filters, '--limit', '100',
-        ...(cursor ? ['--cursor', cursor] : [])
-      );
+      const page = await readItemPage(bot, cursor, ...filters);
       yield page.items;
       cursor = page.nextCursor;
     } while (cursor);
@@ -494,6 +498,9 @@ export function createOrca(orcaBin: string, summaryId: string | undefined, signa
 
   return {
     listBots,
+    listChats,
+    readItemPage,
+    activeWorkByBot,
     installedAgents,
     findChat,
     async optionsChat(bot: Bot) {
@@ -713,9 +720,9 @@ export function createOrca(orcaBin: string, summaryId: string | undefined, signa
         chatId: item.chat?.id ?? null, result, question
       };
     },
-    async quota(settings?: string) {
+    async quota(settings?: string, displayOptions?: { strict?: boolean }) {
       const { rateLimits } = await read<{ rateLimits?: unknown }>('account', 'list');
-      return toQuota(rateLimits, await readDisplay(settings));
+      return toQuota(rateLimits, await readDisplay(settings, displayOptions));
     },
     async summary() {
       if (!summaryId) return null;

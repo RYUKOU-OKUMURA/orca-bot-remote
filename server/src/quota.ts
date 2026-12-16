@@ -88,12 +88,15 @@ export function toQuota(rateLimits: unknown, display: Quota['display']): Quota {
   return { display, providers };
 }
 
-function sqliteDisplay(dir: string): Promise<string | null> {
-  return new Promise(resolve => {
+function sqliteDisplay(dir: string): Promise<string> {
+  return new Promise((resolve, reject) => {
     // Read-only and bounded: a stuck read must not hold the server. The system sqlite3 also reads the live WAL file.
     execFile('/usr/bin/sqlite3', ['-readonly', `file:${join(dir, 'profile-state.db')}?mode=ro`,
       "select json_extract(payload, '$.usagePercentageDisplay') from profile_state_documents where domain = 'ui'"],
-    { timeout: 2000, env: { HOME: homedir() } }, (error, stdout) => resolve(error ? null : stdout.trim()));
+    { timeout: 2000, env: { HOME: homedir() } }, (error, stdout) => {
+      if (error) reject(error);
+      else resolve(stdout.trim());
+    });
   });
 }
 
@@ -101,19 +104,30 @@ function sqliteDisplay(dir: string): Promise<string | null> {
  * The desktop's "used / left" toggle. Current Orca keeps it in profile-state.db (the .authority file says so);
  * older profiles keep it in orca-data.json. Anything unreadable means the desktop default, used.
  */
-export function readDisplay(dir = profileDir): Promise<Quota['display']> {
+export async function readDisplay(dir = profileDir, { strict = false } = {}): Promise<Quota['display']> {
   // Even a stuck file read must not hold the answer.
-  return Promise.race([readSetting(dir), new Promise<Quota['display']>(resolve => setTimeout(resolve, 2500, 'used'))]);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error('Orca の利用枠表示設定の読み取りがタイムアウトしました。')), 2500);
+    });
+    return await Promise.race([readSetting(dir, strict), timeout]);
+  } catch (error) {
+    if (strict) throw error;
+    return 'used';
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
-async function readSetting(dir: string): Promise<Quota['display']> {
-  let value: unknown = null;
-  try {
-    const authority = await readFile(join(dir, 'profile-state.db.authority'), 'utf8').catch(() => '');
-    if (authority.trim() === 'sqlite') value = await sqliteDisplay(dir);
-    else value = (JSON.parse(await readFile(join(dir, 'orca-data.json'), 'utf8')) as { ui?: { usagePercentageDisplay?: unknown } }).ui?.usagePercentageDisplay;
-  } catch {
-    return 'used';
+async function readSetting(dir: string, strict: boolean): Promise<Quota['display']> {
+  const authority = (await readFile(join(dir, 'profile-state.db.authority'), 'utf8').catch(() => '')).trim();
+  // The smoke check requires the current profile store, even when an older JSON file is still present.
+  if (strict && authority !== 'sqlite') throw new Error('Orca の SQLite プロファイル設定が見つかりません。');
+  const value = authority === 'sqlite' ? await sqliteDisplay(dir)
+    : (JSON.parse(await readFile(join(dir, 'orca-data.json'), 'utf8')) as { ui?: { usagePercentageDisplay?: unknown } }).ui?.usagePercentageDisplay;
+  if (strict && value !== 'used' && value !== 'remaining' && value !== 'left') {
+    throw new Error('Orca の利用枠表示設定の値が無効です。');
   }
   return value === 'remaining' || value === 'left' ? 'left' : 'used';
 }
