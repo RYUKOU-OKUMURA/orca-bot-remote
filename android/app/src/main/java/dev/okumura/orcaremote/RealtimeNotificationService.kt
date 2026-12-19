@@ -6,25 +6,22 @@ import android.app.Service
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
 import android.net.Network
 import android.os.Build
 import android.os.IBinder
-import java.io.IOException
+import android.os.SystemClock
+import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.selects.select
-import kotlinx.coroutines.withTimeoutOrNull
 
 // Main-thread only. A queued foreground start must promote itself before it can be stopped.
 private var stopPromotedStart: (() -> Unit)? = null
@@ -32,7 +29,7 @@ private var stopPromotedStart: (() -> Unit)? = null
 internal fun reconcileNotifications(context: Context) {
     val prefs = context.connectionPreferences()
     val enabled = prefs.enabledConnection() != null
-    scheduleNotifications(context, enabled)
+    scheduleNotifications(context)
     val service = Intent(context, RealtimeNotificationService::class.java)
     if (enabled && prefs.notificationPrefs().realtime) {
         // Background starts can be denied even after a boot/update broadcast.
@@ -55,6 +52,18 @@ class RealtimeNotificationService : Service() {
             stopPromotedStart?.invoke()
         })
     private val networkChanged = Channel<Unit>(Channel.CONFLATED)
+    private val reconnectNow = Channel<Unit>(Channel.RENDEZVOUS)
+    private val unlockRefresh = UnlockRefreshCooldown()
+    private var unlockReceiverRegistered = false
+    private val unlockReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action != Intent.ACTION_USER_PRESENT) return
+            reconnectNow.trySend(Unit)
+            if (context.hasSecretaryBoardWidget() && unlockRefresh.take(SystemClock.elapsedRealtime())) {
+                SecretaryBoardWidgetProvider.requestRefresh(context)
+            }
+        }
+    }
     private var loop: Job? = null
     private var connected: Connection? = null
     private lateinit var connectivity: ConnectivityManager
@@ -100,6 +109,11 @@ class RealtimeNotificationService : Service() {
             stopSelf(startId)
             return START_NOT_STICKY
         }
+        if (!unlockReceiverRegistered) {
+            ContextCompat.registerReceiver(this, unlockReceiver, IntentFilter(Intent.ACTION_USER_PRESENT),
+                ContextCompat.RECEIVER_NOT_EXPORTED)
+            unlockReceiverRegistered = true
+        }
         if (!connection.matches(connected) || loop?.isActive != true) {
             loop?.cancel()
             connected = connection
@@ -110,65 +124,23 @@ class RealtimeNotificationService : Service() {
                     connectivity.registerDefaultNetworkCallback(callback)
                 }.isSuccess
             }
-            loop = scope.launch { listen(connection) }
+            loop = scope.launch {
+                listenToEvents(OrcaApi(connection)::eventsCall, networkChanged, reconnectNow) { change ->
+                    deliver(change, { ForegroundUpdates.publish(connection, it) }) {
+                        NotificationSync.sync(this@RealtimeNotificationService, it)
+                    }
+                }
+                stopPromotedStart?.invoke()
+            }
         }
         return START_STICKY
-    }
-
-    private enum class End { RETRY, NETWORK_CHANGED, STOP }
-
-    private suspend fun listen(connection: Connection) = coroutineScope {
-        val api = OrcaApi(connection)
-        var failures = 0
-        while (isActive) {
-            val call = api.eventsCall()
-            val end = coroutineScope {
-                val reader = async(Dispatchers.IO) {
-                    try {
-                        call.execute().use { response ->
-                            when {
-                                response.code == 401 || response.code == 404 -> End.STOP
-                                response.isSuccessful && response.body.contentType()?.subtype == "event-stream" -> {
-                                    readEvents(response.body.charStream().buffered()) { event ->
-                                        event.changes()?.let { change ->
-                                            failures = 0
-                                            deliver(change, { ForegroundUpdates.publish(connection, it) }) {
-                                                NotificationSync.sync(this@RealtimeNotificationService, it)
-                                            }
-                                        }
-                                    }
-                                    End.RETRY
-                                }
-                                else -> End.RETRY
-                            }
-                        }
-                    } catch (_: IOException) { End.RETRY }
-                }
-                try {
-                    select {
-                        reader.onAwait { it }
-                        networkChanged.onReceive { End.NETWORK_CHANGED }
-                    }
-                } finally {
-                    call.cancel() // Unblock a stalled socket on service stop, settings change or network handover.
-                    reader.cancel()
-                }
-            }
-            when (end) {
-                End.STOP -> { stopPromotedStart?.invoke(); return@coroutineScope }
-                End.NETWORK_CHANGED -> failures = 0
-                End.RETRY -> {
-                    if (withTimeoutOrNull(reconnectDelay(failures)) { networkChanged.receive() } != null) failures = 0
-                    else failures = (failures + 1).coerceAtMost(4)
-                }
-            }
-        }
     }
 
     override fun onDestroy() {
         stopPromotedStart = null
         scope.cancel()
         if (callbackRegistered) connectivity.unregisterNetworkCallback(callback)
+        if (unlockReceiverRegistered) unregisterReceiver(unlockReceiver)
         stopForeground(STOP_FOREGROUND_REMOVE)
         super.onDestroy()
     }

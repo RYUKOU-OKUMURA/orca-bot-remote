@@ -1,13 +1,24 @@
 package dev.okumura.orcaremote
 
+import com.sun.net.httpserver.HttpServer
 import java.io.ByteArrayInputStream
 import java.io.FilterInputStream
+import java.net.InetSocketAddress
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import okhttp3.Request
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -111,6 +122,65 @@ class EventStreamTest {
         runCurrent()
         collecting.cancel()
         assertEquals(listOf(0L, 7L), seen)
+    }
+
+    @Test fun silentEventStreamRetriesAndDeliversReadyAgain() = runBlocking {
+        val release = CountDownLatch(1)
+        val attempts = AtomicInteger()
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val executor = Executors.newCachedThreadPool()
+        server.executor = executor
+        server.createContext("/events") { exchange ->
+            val at = attempts.incrementAndGet()
+            try {
+                exchange.responseHeaders.set("Content-Type", "text/event-stream")
+                exchange.sendResponseHeaders(200, 0)
+                exchange.responseBody.write("event: ready\ndata: {\"at\":$at}\n\n".toByteArray())
+                exchange.responseBody.flush()
+                if (at == 1) release.await(10, TimeUnit.SECONDS)
+            } finally {
+                exchange.close()
+            }
+        }
+        server.start()
+        try {
+            val production = OrcaApi.eventsClient
+            assertEquals(60_000, production.readTimeoutMillis)
+            assertEquals(0, production.callTimeoutMillis)
+            val client = production.newBuilder().readTimeout(250, TimeUnit.MILLISECONDS).build()
+            val request = Request.Builder().url("http://127.0.0.1:${server.address.port}/events").build()
+            val ready = Channel<ChangeEvent>(Channel.UNLIMITED)
+            val unlock = Channel<Unit>(Channel.RENDEZVOUS)
+            val listening = launch {
+                listenToEvents({ client.newCall(request) }, Channel(Channel.CONFLATED), unlock) {
+                    ready.trySend(it)
+                }
+            }
+            try {
+                withTimeout(8_000) {
+                    assertEquals(1L, ready.receive().at)
+                    assertFalse(unlock.trySend(Unit).isSuccess)
+                    val next = ready.receive()
+                    assertEquals(2L, next.at)
+                    assertEquals(SyncTarget.BOTH, next.syncTarget())
+                }
+            } finally {
+                listening.cancelAndJoin()
+            }
+        } finally {
+            release.countDown()
+            server.stop(0)
+            executor.shutdownNow()
+        }
+    }
+
+    @Test fun unlockRefreshCooldownCountsFromLastAcceptedUnlock() {
+        val cooldown = UnlockRefreshCooldown()
+        assertTrue(cooldown.take(0))
+        assertFalse(cooldown.take(10_000))
+        assertFalse(cooldown.take(14_999))
+        assertTrue(cooldown.take(15_000))
+        assertFalse(cooldown.take(15_001))
     }
 
     @Test fun reconnectBackoffIsCapped() {

@@ -38,6 +38,8 @@ private const val TabExtra = "tab"
 private fun Context.boardIds() = AppWidgetManager.getInstance(this)
     .getAppWidgetIds(ComponentName(this, SecretaryBoardWidgetProvider::class.java))
 
+internal fun Context.hasSecretaryBoardWidget() = boardIds().isNotEmpty()
+
 // Widget removal can arrive while a fetch is in flight. Check placement again at the write.
 @Synchronized
 private fun Context.replaceBoardCache(source: Connection?, json: String?) {
@@ -65,9 +67,15 @@ class SecretaryBoardWidgetProvider : AppWidgetProvider() {
         }
     }
 
-    override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) = update(context)
+    override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) {
+        scheduleNotifications(context)
+        update(context)
+    }
 
-    override fun onDisabled(context: Context) = context.replaceBoardCache(null, null)
+    override fun onDisabled(context: Context) {
+        context.replaceBoardCache(null, null)
+        scheduleNotifications(context)
+    }
 
     private fun update(context: Context) {
         val pending = goAsync()
@@ -89,13 +97,15 @@ class SecretaryBoardWidgetProvider : AppWidgetProvider() {
         private val refreshMutex = Mutex()
 
         internal fun requestRefresh(context: Context) {
-            if (context.boardIds().isNotEmpty()) {
+            if (context.hasSecretaryBoardWidget()) {
                 context.sendBroadcast(Intent(context, SecretaryBoardWidgetProvider::class.java).setAction(RefreshBoard))
             }
         }
 
-        internal suspend fun refresh(context: Context) = refreshMutex.withLock {
-            if (context.boardIds().isEmpty()) return@withLock
+        // True only when a subsequent worker attempt may recover the board read.
+        internal suspend fun refresh(context: Context): Boolean = refreshMutex.withLock {
+            if (!context.hasSecretaryBoardWidget()) return@withLock false
+            var retry = false
             val connection = context.connectionPreferences().savedConnection()
             if (connection != null) {
                 try {
@@ -103,10 +113,15 @@ class SecretaryBoardWidgetProvider : AppWidgetProvider() {
                     val snapshot = readBoardForWidgets({ OrcaApi(connection).board() }, publish)
                     context.replaceBoardCache(connection, snapshot?.let { apiJson.encodeToString(it) })
                 } catch (failure: ApiFailure) {
-                    if (failure.error == ApiError.UNAUTHORIZED) context.replaceBoardCache(connection, null)
+                    when (failure.error) {
+                        ApiError.UNAUTHORIZED -> context.replaceBoardCache(connection, null)
+                        ApiError.CONNECTION, ApiError.TIMEOUT, ApiError.ORCA -> retry = true
+                        else -> Unit
+                    }
                 }
             }
             renderCached(context)
+            retry
         }
 
         @Suppress("DEPRECATION")
