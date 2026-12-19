@@ -110,8 +110,10 @@ class RealtimeNotificationService : Service() {
             return START_NOT_STICKY
         }
         if (!unlockReceiverRegistered) {
-            ContextCompat.registerReceiver(this, unlockReceiver, IntentFilter(Intent.ACTION_USER_PRESENT),
-                ContextCompat.RECEIVER_NOT_EXPORTED)
+            // System UI sends this protected broadcast under its own UID.
+            ContextCompat.registerReceiver(
+                this, unlockReceiver, IntentFilter(Intent.ACTION_USER_PRESENT), ContextCompat.RECEIVER_EXPORTED,
+            )
             unlockReceiverRegistered = true
         }
         if (!connection.matches(connected) || loop?.isActive != true) {
