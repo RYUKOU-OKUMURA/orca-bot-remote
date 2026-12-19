@@ -47,8 +47,11 @@ private fun Context.periodicSyncTarget(): SyncTarget? {
 
 internal fun scheduleNotifications(context: Context) {
     val work = WorkManager.getInstance(context)
-    if (context.periodicSyncTarget() != null) {
+    val target = context.periodicSyncTarget()
+    if (target != null) {
         val request = PeriodicWorkRequestBuilder<NotificationWorker>(15, TimeUnit.MINUTES)
+            // The widget provider already fetches the board when it is placed.
+            .setInitialDelay(if (target == SyncTarget.BOARD) 15 else 0, TimeUnit.MINUTES)
             .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
             .build()
         work.enqueueUniquePeriodicWork(NotificationWork, ExistingPeriodicWorkPolicy.KEEP, request)
@@ -59,7 +62,12 @@ internal fun scheduleNotifications(context: Context) {
 
 class NotificationWorker(context: Context, parameters: WorkerParameters) : CoroutineWorker(context, parameters) {
     override suspend fun doWork(): Result {
-        val target = applicationContext.periodicSyncTarget() ?: return Result.success()
+        val target = withContext(Dispatchers.Main.immediate) {
+            applicationContext.periodicSyncTarget().also {
+                // Serialize this check and cancellation with widget and settings callbacks.
+                if (it == null) WorkManager.getInstance(applicationContext).cancelUniqueWork(NotificationWork)
+            }
+        } ?: return Result.success()
         val retryBoard = if (target == SyncTarget.BOARD) SecretaryBoardWidgetProvider.refresh(applicationContext)
             else NotificationSync.sync(applicationContext, target)
         return if (retryBoard && runAttemptCount < 2) Result.retry() else Result.success()

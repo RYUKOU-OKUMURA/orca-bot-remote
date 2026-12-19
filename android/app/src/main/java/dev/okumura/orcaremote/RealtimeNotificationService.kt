@@ -58,8 +58,10 @@ class RealtimeNotificationService : Service() {
     private val unlockReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             if (intent.action != Intent.ACTION_USER_PRESENT) return
-            reconnectNow.trySend(Unit)
-            if (context.hasSecretaryBoardWidget() && unlockRefresh.take(SystemClock.elapsedRealtime())) {
+            val reconnecting = reconnectNow.trySend(Unit).isSuccess
+            val refreshAllowed = context.hasSecretaryBoardWidget() && unlockRefresh.take(SystemClock.elapsedRealtime())
+            // A reconnect triggered by this unlock will refresh the board on ready.
+            if (refreshAllowed && !reconnecting) {
                 SecretaryBoardWidgetProvider.requestRefresh(context)
             }
         }

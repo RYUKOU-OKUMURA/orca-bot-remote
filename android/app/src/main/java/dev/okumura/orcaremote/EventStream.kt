@@ -2,6 +2,7 @@ package dev.okumura.orcaremote
 
 import java.io.BufferedReader
 import java.io.IOException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.ReceiveChannel
@@ -118,13 +119,14 @@ internal suspend fun listenToEvents(
     newCall: () -> Call,
     networkChanged: ReceiveChannel<Unit>,
     reconnectNow: ReceiveChannel<Unit>,
+    readerDispatcher: CoroutineDispatcher = Dispatchers.IO,
     onChange: suspend (ChangeEvent) -> Unit,
 ) = coroutineScope {
     var failures = 0
     while (isActive) {
         val call = newCall()
         val end = coroutineScope {
-            val reader = async(Dispatchers.IO) {
+            val reader = async(readerDispatcher) {
                 try {
                     call.execute().use { response ->
                         when {
