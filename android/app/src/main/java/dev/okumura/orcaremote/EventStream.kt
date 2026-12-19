@@ -1,6 +1,16 @@
 package dev.okumura.orcaremote
 
 import java.io.BufferedReader
+import java.io.IOException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.ReceiveChannel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.selects.select
+import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.Call
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.onSubscription
@@ -101,4 +111,73 @@ internal fun reconnectDelay(failures: Int) = when (failures) {
     2 -> 12_000L
     3 -> 30_000L
     else -> 60_000L
+}
+
+private enum class End { RETRY, NETWORK_CHANGED, STOP }
+
+internal suspend fun listenToEvents(
+    newCall: () -> Call,
+    networkChanged: ReceiveChannel<Unit>,
+    reconnectNow: ReceiveChannel<Unit>,
+    readerDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    onChange: suspend (ChangeEvent) -> Unit,
+) = coroutineScope {
+    var failures = 0
+    while (isActive) {
+        val call = newCall()
+        val end = coroutineScope {
+            val reader = async(readerDispatcher) {
+                try {
+                    call.execute().use { response ->
+                        when {
+                            response.code == 401 || response.code == 404 -> End.STOP
+                            response.isSuccessful && response.body.contentType()?.subtype == "event-stream" -> {
+                                readEvents(response.body.charStream().buffered()) { event ->
+                                    event.changes()?.let { change ->
+                                        failures = 0
+                                        onChange(change)
+                                    }
+                                }
+                                End.RETRY
+                            }
+                            else -> End.RETRY
+                        }
+                    }
+                } catch (_: IOException) { End.RETRY }
+            }
+            try {
+                select {
+                    reader.onAwait { it }
+                    networkChanged.onReceive { End.NETWORK_CHANGED }
+                }
+            } finally {
+                call.cancel() // Unblock a stalled socket on service stop, settings change or network handover.
+                reader.cancel()
+            }
+        }
+        when (end) {
+            End.STOP -> return@coroutineScope
+            End.NETWORK_CHANGED -> failures = 0
+            End.RETRY -> {
+                val interrupted = withTimeoutOrNull(reconnectDelay(failures)) {
+                    select<Unit> {
+                        networkChanged.onReceive { }
+                        // The rendezvous channel accepts an unlock only during backoff.
+                        reconnectNow.onReceive { }
+                    }
+                } != null
+                failures = if (interrupted) 0 else (failures + 1).coerceAtMost(4)
+            }
+        }
+    }
+}
+
+internal class UnlockRefreshCooldown {
+    private var lastRefresh: Long? = null
+
+    fun take(now: Long): Boolean {
+        if (lastRefresh?.let { now - it < 15_000 } == true) return false
+        lastRefresh = now
+        return true
+    }
 }

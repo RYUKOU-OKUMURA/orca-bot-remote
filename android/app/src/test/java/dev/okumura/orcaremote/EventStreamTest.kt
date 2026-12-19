@@ -2,12 +2,26 @@ package dev.okumura.orcaremote
 
 import java.io.ByteArrayInputStream
 import java.io.FilterInputStream
+import java.net.SocketTimeoutException
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.Protocol
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.ResponseBody
+import okhttp3.ResponseBody.Companion.toResponseBody
+import okio.Buffer
+import okio.Source
+import okio.Timeout
+import okio.buffer
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -111,6 +125,68 @@ class EventStreamTest {
         runCurrent()
         collecting.cancel()
         assertEquals(listOf(0L, 7L), seen)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test fun readTimeoutWaitsForRetryAndUnlockReconnectsImmediately() = runTest {
+        val production = OrcaApi.eventsClient
+        assertEquals(60_000, production.readTimeoutMillis)
+        assertEquals(0, production.callTimeoutMillis)
+        val eventsType = "text/event-stream".toMediaType()
+        var attempts = 0
+        val client = production.newBuilder().addInterceptor { chain ->
+            val at = ++attempts
+            val ready = "event: ready\ndata: {\"at\":$at}\n\n"
+            val body = if (at <= 2) object : ResponseBody() {
+                private val pending = Buffer().writeUtf8(ready)
+                private val stream = object : Source {
+                    override fun read(sink: Buffer, byteCount: Long): Long {
+                        if (pending.size == 0L) throw SocketTimeoutException()
+                        return pending.read(sink, byteCount)
+                    }
+                    override fun timeout() = Timeout.NONE
+                    override fun close() = Unit
+                }.buffer()
+                override fun contentType() = eventsType
+                override fun contentLength() = -1L
+                override fun source() = stream
+            } else ready.toResponseBody(eventsType)
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
+                .code(200).message("OK").body(body).build()
+        }.build()
+        val request = Request.Builder().url("http://127.0.0.1/events").build()
+        val ready = mutableListOf<ChangeEvent>()
+        val unlock = Channel<Unit>(Channel.RENDEZVOUS)
+        backgroundScope.launch {
+            listenToEvents({ client.newCall(request) }, Channel(Channel.CONFLATED), unlock,
+                readerDispatcher = StandardTestDispatcher(testScheduler)) { change ->
+                assertFalse(unlock.trySend(Unit).isSuccess) // The reader is active.
+                ready.add(change)
+            }
+        }
+        runCurrent()
+        assertEquals(listOf(1L), ready.map { it.at })
+        advanceTimeBy(reconnectDelay(0) - 1)
+        runCurrent()
+        assertEquals(1, attempts)
+        advanceTimeBy(1)
+        runCurrent()
+        assertEquals(listOf(1L, 2L), ready.map { it.at })
+
+        assertTrue(unlock.trySend(Unit).isSuccess) // The second read timed out.
+        runCurrent()
+        assertEquals(listOf(1L, 2L, 3L), ready.map { it.at })
+        assertEquals(SyncTarget.BOTH, ready.last().syncTarget())
+        assertEquals(reconnectDelay(0), testScheduler.currentTime)
+    }
+
+    @Test fun unlockRefreshCooldownCountsFromLastAcceptedUnlock() {
+        val cooldown = UnlockRefreshCooldown()
+        assertTrue(cooldown.take(0))
+        assertFalse(cooldown.take(10_000))
+        assertFalse(cooldown.take(14_999))
+        assertTrue(cooldown.take(15_000))
+        assertFalse(cooldown.take(15_001))
     }
 
     @Test fun reconnectBackoffIsCapped() {

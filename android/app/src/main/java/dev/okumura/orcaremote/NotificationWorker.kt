@@ -22,7 +22,6 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -33,10 +32,26 @@ internal val notificationSettingsMutex = Mutex()
 internal const val NotificationScheme = "orca-notification"
 private const val NotificationWork = "orca-notifications"
 
-internal fun scheduleNotifications(context: Context, enabled: Boolean) {
+internal fun periodicSyncTarget(connected: Boolean, notifications: Boolean, widget: Boolean): SyncTarget? = when {
+    !connected -> null
+    notifications -> SyncTarget.BOTH
+    widget -> SyncTarget.BOARD
+    else -> null
+}
+
+private fun Context.periodicSyncTarget(): SyncTarget? {
+    val prefs = connectionPreferences()
+    return periodicSyncTarget(prefs.savedConnection() != null, prefs.getBoolean(NotificationsEnabled, true),
+        hasSecretaryBoardWidget())
+}
+
+internal fun scheduleNotifications(context: Context) {
     val work = WorkManager.getInstance(context)
-    if (enabled) {
+    val target = context.periodicSyncTarget()
+    if (target != null) {
         val request = PeriodicWorkRequestBuilder<NotificationWorker>(15, TimeUnit.MINUTES)
+            // The widget provider already fetches the board when it is placed.
+            .setInitialDelay(if (target == SyncTarget.BOARD) 15 else 0, TimeUnit.MINUTES)
             .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
             .build()
         work.enqueueUniquePeriodicWork(NotificationWork, ExistingPeriodicWorkPolicy.KEEP, request)
@@ -47,8 +62,15 @@ internal fun scheduleNotifications(context: Context, enabled: Boolean) {
 
 class NotificationWorker(context: Context, parameters: WorkerParameters) : CoroutineWorker(context, parameters) {
     override suspend fun doWork(): Result {
-        NotificationSync.sync(applicationContext)
-        return Result.success()
+        val target = withContext(Dispatchers.Main.immediate) {
+            applicationContext.periodicSyncTarget().also {
+                // Serialize this check and cancellation with widget and settings callbacks.
+                if (it == null) WorkManager.getInstance(applicationContext).cancelUniqueWork(NotificationWork)
+            }
+        } ?: return Result.success()
+        val retryBoard = if (target == SyncTarget.BOARD) SecretaryBoardWidgetProvider.refresh(applicationContext)
+            else NotificationSync.sync(applicationContext, target)
+        return if (retryBoard && runAttemptCount < 2) Result.retry() else Result.success()
     }
 }
 
@@ -67,11 +89,16 @@ internal object NotificationSync {
     private suspend fun checkChanges(context: Context, target: SyncTarget) = coroutineScope {
         val prefs = context.connectionPreferences()
         val (connection, connectionId) = notificationSettingsMutex.withLock {
-            val saved = prefs.enabledConnection() ?: return@coroutineScope
+            val saved = prefs.enabledConnection() ?: return@coroutineScope false
             saved to prefs.getString(NotificationConnectionId, "")
         }
-        if (target != SyncTarget.NOTIFICATIONS) launch { SecretaryBoardWidgetProvider.refresh(context) }
-        if (target == SyncTarget.BOARD) return@coroutineScope
+        val board = if (target != SyncTarget.NOTIFICATIONS) async { SecretaryBoardWidgetProvider.refresh(context) } else null
+        if (target != SyncTarget.BOARD) checkNotifications(context, prefs, connection, connectionId)
+        board?.await() == true
+    }
+
+    private suspend fun checkNotifications(context: Context, prefs: SharedPreferences, connection: Connection,
+                                           connectionId: String?) = coroutineScope {
         createNotificationChannels(context)
         val api = OrcaApi(connection)
         val itemsRequest = async {

@@ -566,8 +566,9 @@ internal class OrcaApi(
             .readTimeout(65, TimeUnit.SECONDS)
             .callTimeout(70, TimeUnit.SECONDS)
             .build()
-        private val eventsClient = client.newBuilder()
-            .readTimeout(0, TimeUnit.MILLISECONDS)
+        internal val eventsClient = client.newBuilder()
+            // The relay sends a heartbeat every 25 seconds.
+            .readTimeout(60, TimeUnit.SECONDS)
             .callTimeout(0, TimeUnit.MILLISECONDS)
             .build()
         private val updateClient = client.newBuilder()
