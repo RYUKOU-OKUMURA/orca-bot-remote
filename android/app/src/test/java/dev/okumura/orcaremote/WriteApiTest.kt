@@ -111,6 +111,110 @@ class WriteApiTest {
     }
 
     @Test
+    fun sidebarDecodesAndOldServersFallBack() {
+        var status = 200
+        withServer({ exchange ->
+            assertEquals("GET", exchange.requestMethod)
+            assertEquals("/api/sidebar", exchange.requestURI.path)
+            when (status) {
+                200 -> exchange.reply(200, """{"folders":[{"id":"f","name":"F","botIds":["a"]}],"groups":[{"id":"g","name":"G"}],""" +
+                    """"foldersAvailable":true,"groupsAvailable":false,"extra":1}""")
+                else -> exchange.reply(status, "{}")
+            }
+        }) { api ->
+            assertEquals(
+                Sidebar(listOf(SidebarFolder("f", "F", listOf("a"))), listOf(GroupRef("g", "G")), foldersAvailable = true, groupsAvailable = false),
+                api.sidebar(),
+            )
+            status = 404
+            assertNull(api.sidebar())
+            status = 502
+            assertEquals(ApiError.ORCA, failureFrom { api.sidebar() })
+        }
+    }
+
+    @Test
+    fun groupMessagesRequireANumericRevision() {
+        val rows = """"messages":[{"id":"m","role":"owner","author":"あなた","text":"q","createdAt":3},""" +
+            """{"id":"reply/op","role":"bot","author":"A","text":"r","createdAt":3}],"hasEarlier":true"""
+        val bodies = ArrayDeque(listOf(
+            200 to """{"revision":4,$rows,"target":{"name":"朝会","members":[{"id":"a","name":"A"}],"replyTo":"全員が返信"}}""",
+            200 to """{"revision":4,$rows,"target":{"name":"","members":[{"id":"a","name":"A"}],"replyTo":"メンションされたBotのみ"}}""",
+            200 to """{"revision":4,$rows,"target":{"name":"朝会","members":[],"replyTo":"全員"}}""",
+            200 to """{"revision":4,$rows,"target":{"name":"朝会","members":[{"id":"a","name":"A"}]}}""",
+            200 to """{"revision":4,$rows,"target":"朝会"}""",
+            200 to """{$rows}""", 200 to """{"revision":"4",$rows}""", 200 to """{"revision":0,$rows}""",
+            200 to """{"revision":4.5,$rows}""", 200 to """{"revision":null,$rows}""", 200 to """{"revision":4}""",
+            503 to "{}", 404 to "{}",
+        ))
+        withServer({ exchange ->
+            assertEquals("GET", exchange.requestMethod)
+            assertEquals("/api/groups/g-1/messages", exchange.requestURI.path)
+            assertNull(exchange.requestURI.query)
+            val (status, body) = bodies.removeFirst()
+            exchange.reply(status, body)
+        }) { api ->
+            val messages = listOf(GroupMessage("m", "owner", "あなた", "q", 3), GroupMessage("reply/op", "bot", "A", "r", 3))
+            assertEquals(GroupMessages(4, messages, hasEarlier = true,
+                target = GroupTarget("朝会", listOf(GroupMember("a", "A")), "全員が返信")), api.groupMessages("g-1"))
+            assertNull(api.groupMessages("g-1").target) // A blank group name: the history reads, nothing is sendable.
+            // A missing or unusable target leaves the history readable but gives nothing to send to.
+            repeat(3) { assertEquals(GroupMessages(4, messages, hasEarlier = true), api.groupMessages("g-1")) }
+            repeat(6) { assertEquals(ApiError.RESPONSE, failureFrom { api.groupMessages("g-1") }) }
+            assertEquals(ApiError.WRITE_UNAVAILABLE, failureFrom { api.groupMessages("g-1") })
+            assertEquals(ApiError.NOT_FOUND, failureFrom { api.groupMessages("g-1") })
+        }
+    }
+
+    private val groupId = "12345678-abcd-1234-abcd-123456789abc"
+    private val messageId = "87654321-dcba-4321-dcba-cba987654321"
+
+    @Test
+    fun groupSendPostsTheOperationOnceAndReportsEachOutcome() {
+        val requests = mutableListOf<List<String>>()
+        val replies = ArrayDeque(listOf(
+            200 to """{"ok":true}""", 502 to """{"error":"unknown_result"}""", 502 to """{"error":"orca_failed"}""",
+            400 to "{}", 404 to "{}", 409 to """{"error":"conflict"}""", 503 to "{}", 200 to "{}",
+        ))
+        withServer({ exchange ->
+            requests.add(listOf(exchange.requestMethod, exchange.requestURI.path, exchange.requestBody.bufferedReader().readText()))
+            val (status, body) = replies.removeFirst()
+            exchange.reply(status, body)
+        }) { api ->
+            val op = GroupOperation(api.connection.url.toString(), groupId, messageId, " 全員へ\n ", 7, GroupTarget("朝会", listOf(GroupMember("a", "開発A"), GroupMember("b", "開発B")), "メンションされたBotのみ"))
+            api.sendGroupMessage(op)
+            for (expected in listOf(ApiError.UNKNOWN_RESULT, ApiError.WRITE_FAILED, ApiError.BAD_REQUEST,
+                ApiError.NOT_FOUND, ApiError.CONFLICT, ApiError.WRITE_UNAVAILABLE, ApiError.UNKNOWN_RESULT)) {
+                assertEquals(expected, failureFrom { api.sendGroupMessage(op) })
+            }
+            // Refused before any request leaves the phone.
+            for (bad in listOf(op.copy(text = " "), op.copy(text = "x".repeat(10_001)), op.copy(revision = 0),
+                op.copy(messageId = "not-a-uuid"), op.copy(connection = "https://other.example/"),
+                // No target (a record from before targets) or an unusable one: nothing to address it to.
+                op.copy(target = null), op.copy(target = op.target!!.copy(members = emptyList())), op.copy(target = op.target!!.copy(replyTo = " ")), op.copy(target = op.target!!.copy(name = " ")))) {
+                assertEquals(ApiError.BAD_REQUEST, failureFrom { api.sendGroupMessage(bad) })
+            }
+        }
+        assertEquals(listOf("POST", "/api/groups/$groupId/messages",
+            """{"text":" 全員へ\n ","revision":7,"messageId":"$messageId","target":{"name":"朝会","members":[{"id":"a","name":"開発A"},{"id":"b","name":"開発B"}],"replyTo":"メンションされたBotのみ"}}"""), requests.first())
+        assertEquals(8, requests.size)
+        assertTrue(requests.all { it == requests.first() })
+    }
+
+    @Test
+    fun droppedGroupSendIsUncertainAndNeverReplayed() {
+        val calls = AtomicInteger()
+        withServer({ exchange ->
+            exchange.requestBody.readBytes()
+            calls.incrementAndGet()
+        }) { api ->
+            val op = GroupOperation(api.connection.url.toString(), groupId, messageId, "一回だけ", 1, GroupTarget("朝会", listOf(GroupMember("a", "開発A"), GroupMember("b", "開発B")), "メンションされたBotのみ"))
+            assertEquals(ApiError.UNKNOWN_RESULT, failureFrom { api.sendGroupMessage(op) })
+        }
+        assertEquals(1, calls.get())
+    }
+
+    @Test
     fun answerCarriesTheQuestionItWasShownFor() {
         assertEquals("""{"text":"はい","questionId":"e9"}""", apiJson.encodeToString(AnswerInput("はい", "e9")))
         assertEquals("""{"text":"はい"}""", apiJson.encodeToString(AnswerInput("はい")))

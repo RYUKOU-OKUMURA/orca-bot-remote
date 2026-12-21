@@ -8,6 +8,7 @@ import { modelOptions, parseCommand } from './commands.ts';
 import { createTasks, TasksError } from './tasks.ts';
 import { createAppRelease } from './app-release.ts';
 import { createEvents } from './events.ts';
+import { conversation, groupPost, sidebar, withOrcaDeviceSafe } from './groups.ts';
 import { createChatImages } from './chat-images.ts';
 
 const BOTS = /^\/api\/bots$/;
@@ -201,6 +202,8 @@ export function createApi({ orcaBin, digest, summaryId, write = createOrcaWrite(
       return send(401, { error: 'unauthorized' });
     }
 
+    const group = /^\/api\/groups\/([^/]+)\/messages$/.exec(path);
+    const isSidebar = path === '/api/sidebar';
     const chats = CHATS.exec(path);
     const action = CHAT_ACTION.exec(path);
     const image = CHAT_IMAGE.exec(path);
@@ -225,6 +228,8 @@ export function createApi({ orcaBin, digest, summaryId, write = createOrcaWrite(
     else if (task) logPath = '/api/tasks/:id';
     else if (botOptions) logPath = '/api/bots/:bot/options';
     else if (bots) logPath = '/api/bots';
+    else if (isSidebar) logPath = path;
+    else if (group) logPath = '/api/groups/:id/messages';
     else if (chats) logPath = '/api/bots/:bot/chats';
     else if (image) logPath = '/api/bots/:bot/chats/:chat/images/:id';
     else if (action) logPath = '/api/bots/:bot/chats/:chat/' + route;
@@ -237,7 +242,7 @@ export function createApi({ orcaBin, digest, summaryId, write = createOrcaWrite(
       logPath = 'unknown';
       return send(404, notFound);
     }
-    const allowed = answer || command || upload ? 'POST' : chats || messages || taskList ? 'GET, POST'
+    const allowed = answer || command || upload ? 'POST' : group || chats || messages || taskList ? 'GET, POST'
       : task ? 'PATCH, DELETE' : 'GET';
     if (!allowed.split(', ').includes(request.method ?? '')) {
       response.setHeader('Allow', allowed);
@@ -321,6 +326,7 @@ export function createApi({ orcaBin, digest, summaryId, write = createOrcaWrite(
       if (summary) return send(200, { summary: await orca.summary() });
       if (quota) return send(200, await orca.quota(profileDir));
 
+      if (isSidebar) return send(200, await sidebar(new Set((await orca.listBots()).map(b => b.id)), signal, profileDir));
       const chatId = action ? decode(action[2]) : '';
       if (action && !uuid.test(chatId)) return send(404, notFound);
       const itemRoute = item ?? answer;
@@ -341,6 +347,12 @@ export function createApi({ orcaBin, digest, summaryId, write = createOrcaWrite(
         const input = body.text === undefined && hasFiles ? '' : body.text;
         if (typeof input !== 'string' || (!hasFiles && !input.trim()) || [...input.trim()].length > 10_000) throw new BadInput(invalidText);
         text = input;
+      }
+      if (group) {
+        if (!uuid.test(group[1])) return send(404, notFound);
+        const post = posting ? groupPost(body) : undefined;
+        const loadNames = async () => new Map((await orca.listBots(false)).map(b => [b.id, b.name] as const));
+        return send(200, await withOrcaDeviceSafe(signal, call => conversation(call, loadNames, group[1], post)));
       }
       if (answer && text !== null && text.length > maxAnswerLength) {
         return send(400, { error: 'bad_request', message: '判断待ちへの回答は前後の空白を含め、8000 UTF-16 コード単位以内で指定してください。' });
@@ -476,12 +488,12 @@ export function createApi({ orcaBin, digest, summaryId, write = createOrcaWrite(
       )) {
         return send(404, notFound);
       }
-      if (posting || menu) {
+      if (posting || menu || group) {
         if (!request.readableEnded || (upload && error instanceof BadInput)) response.setHeader('Connection', 'close');
         if (error instanceof BadInput) return send(400, { error: 'bad_request', message: error.message || '本文の形式、値、またはサイズが無効です。' });
         const code = error instanceof OrcaWriteError ? error.code : 'orca_failed';
         if (code === 'not_found') return send(404, notFound);
-        if (code === 'conflict') return send(409, { error: 'conflict', message: '質問が更新されました。' });
+        if (code === 'conflict') return send(409, { error: code, message: group ? '会話を更新して送信先を確認してください。' : '質問が更新されました。' });
         return send(code === 'write_unavailable' ? 503 : 502, { error: code, message: writeErrors[code] });
       }
       return send(502, { error: 'orca_failed', message: 'Orca の読み取りに失敗しました。' });

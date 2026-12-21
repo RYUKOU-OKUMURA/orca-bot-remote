@@ -71,6 +71,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -320,8 +321,14 @@ internal fun HomeScreen(
     openSummary: () -> Unit,
     openTasks: () -> Unit,
     openChat: (String, String, String) -> Unit,
+    openGroup: (GroupRef) -> Unit,
 ) {
     val context = LocalContext.current.applicationContext
+    // Optional: an old server or a failed read leaves the plain bot list, and a failed refresh keeps the last order.
+    val sidebar = screenModel("sidebar") { api.sidebar() }
+    // Only folders the owner opened or closed here; the rest follow the desktop's folded state.
+    var folderOpen by rememberSaveable { mutableStateOf(emptyMap<String, Boolean>()) }
+    var groupsOpen by rememberSaveable { mutableStateOf(true) }
     val bots = liveScreenModel(api, ScreenUpdates.BOTS, "bots") {
         val publish = QuickMemoWidgetProvider.startCountRead(context, api.connection)
         api.bots().bots.also { list ->
@@ -339,6 +346,7 @@ internal fun HomeScreen(
     val refresh = {
         SecretaryBoardWidgetProvider.requestRefresh(context)
         bots.refresh()
+        sidebar.refresh()
         summary.refresh()
         openTaskCount.refresh()
         inlineChats?.refresh()
@@ -391,16 +399,18 @@ internal fun HomeScreen(
                 ) {
                     val botList = bots.data
                     if (botList?.isEmpty() == true) item { Text("Bot が見つかりません", Modifier.padding(OrcaInset)) }
-                    botList.orEmpty().forEach { bot ->
+                    fun botRows(bot: Bot, indent: Dp) {
                         val expanded = expandedBot == bot.name
                         val chats = if (expanded) meta.split(bot.name, inlineChats?.data?.chats.orEmpty()) else null
                         item(key = "bot/${bot.id}") {
-                            BotRow(
-                                bot, unread = meta.unread(bot),
-                                expanded = expanded,
-                                open = { openBot(bot.name) },
-                                toggle = { expandedBot = if (expanded) null else bot.name },
-                            )
+                            Box(Modifier.padding(start = indent)) {
+                                BotRow(
+                                    bot, unread = meta.unread(bot),
+                                    expanded = expanded,
+                                    open = { openBot(bot.name) },
+                                    toggle = { expandedBot = if (expanded) null else bot.name },
+                                )
+                            }
                             if (expanded && inlineChats != null) {
                                 when {
                                     inlineChats.error == ApiError.UNAUTHORIZED -> OrcaTextButton(
@@ -431,6 +441,32 @@ internal fun HomeScreen(
                                 }
                             }
                         }
+                    }
+                    fun groupRow(group: GroupRef, indent: Dp) = item(key = "group/${group.id}") {
+                        ListRow(title = group.name, onClick = { openGroup(group) }, modifier = Modifier.padding(start = indent),
+                            leading = { OrcaIcon(R.drawable.ic_chat) })
+                    }
+                    val layout = homeLayout(botList.orEmpty(), sidebar.data)
+                    layout.sections.forEach { section ->
+                        val folder = section.folder
+                        val open = folder == null || folderOpen[folder.id] ?: !folder.folded
+                        if (folder != null) item(key = "folder/${folder.id}") {
+                            FoldHeader(folder.name, section.entries.size, open) { folderOpen = folderOpen + (folder.id to !open) }
+                        }
+                        // Folder members sit one step in, so loose items after the last folder do not read as its members.
+                        val indent = if (folder == null) 0.dp else 16.dp
+                        if (open) section.entries.forEach { entry ->
+                            when (entry) {
+                                is HomeEntry.BotEntry -> botRows(entry.bot, indent)
+                                is HomeEntry.GroupEntry -> groupRow(entry.group, indent)
+                            }
+                        }
+                    }
+                    if (botList != null && layout.separateGroups.isNotEmpty()) {
+                        item(key = "groups") {
+                            FoldHeader("グループ", layout.separateGroups.size, groupsOpen) { groupsOpen = !groupsOpen }
+                        }
+                        if (groupsOpen) layout.separateGroups.forEach { groupRow(it, 0.dp) }
                     }
                     item {
                         HorizontalDivider(
@@ -833,7 +869,7 @@ internal fun ConversationScreen(
 }
 
 @Composable
-private fun PendingBubble(message: PendingMessage, state: PendingState, reason: String?) {
+internal fun PendingBubble(message: PendingMessage, state: PendingState, reason: String?) {
     val status = when (state) {
         PendingState.SENDING -> "送信中…"
         PendingState.UNCERTAIN -> "送れたか確認できません"
@@ -879,7 +915,7 @@ private fun conversationSendError(error: ApiError) = when (error) {
 }
 
 @Composable
-private fun MessageBubble(
+internal fun MessageBubble(
     presentation: MessagePresentation,
     status: String? = null,
     images: (@Composable () -> Unit)? = null,
@@ -1227,13 +1263,30 @@ internal fun DraftField(
         readOnly = !enabled || sender.sending || sender.result != null,
         modifier = modifier,
         textStyle = MaterialTheme.typography.bodyLarge,
-        colors = OutlinedTextFieldDefaults.colors(
-            focusedLabelColor = orcaAccentText,
-            focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-        ),
+        colors = draftColors(),
     )
 }
+
+@Composable
+internal fun DraftField(value: String, onValueChange: (String) -> Unit, label: String, modifier: Modifier, readOnly: Boolean) {
+    OutlinedTextField(
+        value = value,
+        onValueChange = onValueChange,
+        label = { Text(label) },
+        maxLines = 5,
+        readOnly = readOnly,
+        modifier = modifier,
+        textStyle = MaterialTheme.typography.bodyLarge,
+        colors = draftColors(),
+    )
+}
+
+@Composable
+private fun draftColors() = OutlinedTextFieldDefaults.colors(
+    focusedLabelColor = orcaAccentText,
+    focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+)
 
 @Composable
 internal fun SendButton(

@@ -10,3 +10,4 @@ import './app-release.test.ts';
 import './events.test.ts';
 import './tasks.test.ts';
 import './quota.test.ts';
+import './groups.test.ts';

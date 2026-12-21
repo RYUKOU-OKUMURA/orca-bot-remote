@@ -345,3 +345,14 @@ test('PC のタブは1つの接続で Bot ホームごとに読み取り専用�
   assert.deepEqual(host.calls.map(call => call.params), [{ worktree: 'home-1' }, { worktree: 'broken' }, { worktree: 'home-2' }]);
   assert.equal(host.connections(), 1);
 });
+
+test('グループ送信の確定競合のみを拒否として扱い、不明なエラーは再送しない', async t => {
+  let code = '';
+  const host = fakeHost(t, () => ({ error: { code: 'runtime_error', data: { botFailure: { code } } } }));
+  for (code of ['groupChangedBeforeSend', 'groupEmptyBeforeSend', 'groupMessageIdReused',
+    'groupMentionAmbiguous', 'groupMentionUnavailable', 'groupReplierNotMember', 'unexpected']) {
+    await assert.rejects(withOrcaDevice(device, AbortSignal.timeout(1000),
+      call => call('bots.groups.send', {}, true)), { code: code === 'unexpected' ? 'unknown_result' : 'conflict' });
+  }
+  assert.equal(host.calls.length, 7);
+});
