@@ -203,3 +203,23 @@ test('answerを重複なく補完し、非公開の発言や返信と内部エ�
   assert.deepEqual(result.messages.map(row => row.text), ['q', 'answer', 'summary: done', 'intro\n\nbody', 'visible', 'late\n\nextra']);
   assert.doesNotMatch(JSON.stringify(result), /private|removed|internal/);
 });
+
+test('朝の点検ではグループRPCを呼ばず、DBの必須テーブルと列のみを検査する', async t => {
+  const { checkGroupSchema } = await import('../src/profile.ts');
+  const { readFileSync, readdirSync } = await import('node:fs');
+  const script = readFileSync(new URL('../scripts/smoke-orca.ts', import.meta.url), 'utf8');
+  assert.doesNotMatch(script.split("console.log('対象外 SKIP")[0], /groupsFor|conversation\(|bots\.groups\./);
+  const dir = mkdtempSync(join(tmpdir(), 'group-schema-'));
+  t.after(() => rmSync(dir, { recursive: true }));
+  await assert.rejects(checkGroupSchema(dir));
+  assert.deepEqual(readdirSync(dir), []);
+  const db = join(dir, 'orchestration.db');
+  execFileSync('/usr/bin/sqlite3', [db, `
+    create table bot_groups(id, record);
+    create table bot_group_messages(sequence, id, group_id, record);
+    create table bot_group_sidebar(group_id, sidebar_order);
+    create table bot_group_posted_replies(operation_id, after_sequence);`]);
+  await assert.rejects(checkGroupSchema(dir));
+  execFileSync('/usr/bin/sqlite3', [db, 'alter table bot_group_posted_replies add column reply_order']);
+  await checkGroupSchema(dir);
+});

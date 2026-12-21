@@ -21,7 +21,19 @@ async function stamp(path: string) {
 // with CANTOPEN. Only accept an immutable read if the main file stayed stable
 // and no journal appeared. Live reads always use SQLite's WAL snapshot.
 export async function profileQuery(dir: string, sql: string) {
-  const path = join(dir, 'profile-state.db');
+  return readonlyQuery(join(dir, 'profile-state.db'), sql);
+}
+
+export async function checkGroupSchema(dir = join(homedir(), 'Library/Application Support/Orca')) {
+  // Prepare only. No record is fetched, and the runtime group store is never initialized.
+  await readonlyQuery(join(dir, 'orchestration.db'), `
+    select id, record from bot_groups limit 0;
+    select sequence, id, group_id, record from bot_group_messages limit 0;
+    select group_id, sidebar_order from bot_group_sidebar limit 0;
+    select operation_id, after_sequence, reply_order from bot_group_posted_replies limit 0;`);
+}
+
+async function readonlyQuery(path: string, sql: string) {
   const snapshot = () => Promise.all(['', '-wal', '-shm', '-journal'].map(suffix => stamp(path + suffix)));
   const signal = AbortSignal.timeout(2000);
   async function read() {

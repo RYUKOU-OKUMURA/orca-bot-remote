@@ -2,7 +2,8 @@ import { execFileSync } from 'node:child_process';
 import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { DEFAULT_ORCA_BIN, readConfig } from '../src/config.ts';
-import { readFolders, groupsFor } from '../src/groups.ts';
+import { checkGroupSchema } from '../src/profile.ts';
+import { readFolders } from '../src/groups.ts';
 import { createOrca } from '../src/orca.ts';
 import { readAgentChoices, readDevice, readTabSessionIds, withOrcaDevice } from '../src/orca-write.ts';
 
@@ -87,8 +88,8 @@ await check('利用枠（account list・プロファイル設定）', async () =
 if (visible) {
   const ids = visible;
   await check('フォルダ（読取）', () => readFolders(ids));
-  await check('グループ（一覧のみ）', () =>
-    withOrcaDevice(readDevice(), AbortSignal.any([signal, AbortSignal.timeout(5000)]), call => groupsFor(call, ids)));
-} else console.log('フォルダ・グループ SKIP（ボット一覧取得失敗）');
+} else console.log('フォルダ SKIP（ボット一覧取得失敗）');
 
-console.log('対象外 SKIP  bots.groups.read / bots.groups.send / bot item show / bots.session.start / bots.items.owner.comment / orchestration.partyLocation');
+await check('グループ（DBのテーブル・列のみ、本文取得なし）', () => checkGroupSchema());
+
+console.log('対象外 SKIP  bots.groups.list / bots.groups.read / bots.groups.send / bot item show / bots.session.start / bots.items.owner.comment / orchestration.partyLocation');
