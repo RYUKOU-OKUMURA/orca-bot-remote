@@ -35,12 +35,12 @@ test('公開されていないメンバーがいる宛先や別ホストには�
 
 test('発言と各ターンの返信を展開し内部情報を返さない', async () => {
   const call = (async (method: string) => method === 'bots.groups.list' ? { groups: [group] } : {
-    group, hasEarlier: false, messages: [{ id: 'm', groupId: id, createdAt: 3, text: 'q', author: { kind: 'owner' },
-      turns: [{ botId: 'a', botName: 'A', reply: 'r', sessionId: 'internal' }] }]
+    group, replyCursor: 0, hasEarlier: false, messages: [{ sequence: 1, id: 'm', groupId: id, createdAt: 3, text: 'q', author: { kind: 'owner' },
+      turns: [{ operationId: 'op', botId: 'a', botName: 'A', reply: 'r', sessionId: 'internal' }] }]
   }) as Call;
   assert.deepEqual(await conversation(call, visible, id), { revision: 2, hasEarlier: false, messages: [
     { id: 'm', author: 'あなた', role: 'owner', text: 'q', createdAt: 3 },
-    { id: 'm/0', author: 'A', role: 'bot', text: 'r', createdAt: 3 }
+    { id: 'reply/op', author: 'A', role: 'bot', text: 'r', createdAt: 3 }
   ] });
 });
 
@@ -104,4 +104,36 @@ test('画面のrevisionと操作IDを必須にし、古いrevisionを差し替�
     return { groups: [group] };
   }) as Call;
   await assert.rejects(conversation(call, visible, id, { ...post, revision: 1 }), { code: 'conflict' });
+});
+
+test('遅延返信は範囲をページ送りし、親と重複せずアンカーと返信順に表示する', async () => {
+  const turn = { operationId: 'late', botId: 'a', botName: 'A', reply: 'late' };
+  const message = { groupId: id, author: { kind: 'owner' }, createdAt: 1 };
+  const after = { anchor: 7, id: 4 };
+  let page = 0;
+  const call = (async (method: string, params: any) => {
+    if (method === 'bots.groups.list') return { groups: [group] };
+    assert.equal(method, 'bots.groups.read');
+    assert.equal(params.includeReplies, true);
+    if (!params.replyRange) return { group, replyCursor: 9, hasEarlier: true, messages: [
+      { ...message, sequence: 3, id: '1', text: 'one', turns: [turn] },
+      { ...message, sequence: 7, id: '2', text: 'two', turns: [] }
+    ] };
+    assert.deepEqual(params.replyRange, { first: 3, last: 7, throughId: 9, ...(page && { after }) });
+    if (page++ === 0) return { group, nextReply: after, replies: [{ order: { after: 7, reply: 2 }, turn }] };
+    return { group, replies: [{ order: { after: 7, reply: 1 }, turn: { ...turn, operationId: 'early', reply: 'early' } }] };
+  }) as Call;
+  const result = await conversation(call, visible, id);
+  assert.ok('messages' in result);
+  assert.deepEqual(result.messages.map(row => row.text), ['one', 'two', 'early', 'late']);
+  assert.equal(page, 2);
+});
+
+test('返信範囲の取得中に別ホストのメンバーが加わった場合は履歴を返さない', async () => {
+  const call = (async (method: string, params: any) => {
+    if (method === 'bots.groups.list') return { groups: [group] };
+    if (!params.replyRange) return { group, messages: [{ sequence: 1 }], replyCursor: 1 };
+    return { group: { ...group, remoteMembers: [{}] }, replies: [] };
+  }) as Call;
+  await assert.rejects(conversation(call, visible, id), { code: 'not_found' });
 });
