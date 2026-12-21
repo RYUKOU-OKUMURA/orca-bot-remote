@@ -157,7 +157,7 @@ class WriteApiTest {
             val messages = listOf(GroupMessage("m", "owner", "あなた", "q", 3), GroupMessage("reply/op", "bot", "A", "r", 3))
             assertEquals(GroupMessages(4, messages, hasEarlier = true,
                 target = GroupTarget("朝会", listOf(GroupMember("a", "A")), "全員が返信")), api.groupMessages("g-1"))
-            assertEquals(GroupTarget("", listOf(GroupMember("a", "A")), "メンションされたBotのみ"), api.groupMessages("g-1").target)
+            assertNull(api.groupMessages("g-1").target) // A blank group name: the history reads, nothing is sendable.
             // A missing or unusable target leaves the history readable but gives nothing to send to.
             repeat(3) { assertEquals(GroupMessages(4, messages, hasEarlier = true), api.groupMessages("g-1")) }
             repeat(6) { assertEquals(ApiError.RESPONSE, failureFrom { api.groupMessages("g-1") }) }
@@ -181,7 +181,7 @@ class WriteApiTest {
             val (status, body) = replies.removeFirst()
             exchange.reply(status, body)
         }) { api ->
-            val op = GroupOperation(api.connection.url.toString(), groupId, messageId, " 全員へ\n ", 7)
+            val op = GroupOperation(api.connection.url.toString(), groupId, messageId, " 全員へ\n ", 7, GroupTarget("朝会", listOf(GroupMember("a", "開発A"), GroupMember("b", "開発B")), "メンションされたBotのみ"))
             api.sendGroupMessage(op)
             for (expected in listOf(ApiError.UNKNOWN_RESULT, ApiError.WRITE_FAILED, ApiError.BAD_REQUEST,
                 ApiError.NOT_FOUND, ApiError.CONFLICT, ApiError.WRITE_UNAVAILABLE, ApiError.UNKNOWN_RESULT)) {
@@ -189,12 +189,14 @@ class WriteApiTest {
             }
             // Refused before any request leaves the phone.
             for (bad in listOf(op.copy(text = " "), op.copy(text = "x".repeat(10_001)), op.copy(revision = 0),
-                op.copy(messageId = "not-a-uuid"), op.copy(connection = "https://other.example/"))) {
+                op.copy(messageId = "not-a-uuid"), op.copy(connection = "https://other.example/"),
+                // No target (a record from before targets) or an unusable one: nothing to address it to.
+                op.copy(target = null), op.copy(target = op.target!!.copy(members = emptyList())), op.copy(target = op.target!!.copy(replyTo = " ")), op.copy(target = op.target!!.copy(name = " ")))) {
                 assertEquals(ApiError.BAD_REQUEST, failureFrom { api.sendGroupMessage(bad) })
             }
         }
         assertEquals(listOf("POST", "/api/groups/$groupId/messages",
-            """{"text":" 全員へ\n ","revision":7,"messageId":"$messageId"}"""), requests.first())
+            """{"text":" 全員へ\n ","revision":7,"messageId":"$messageId","target":{"name":"朝会","members":[{"id":"a","name":"開発A"},{"id":"b","name":"開発B"}],"replyTo":"メンションされたBotのみ"}}"""), requests.first())
         assertEquals(8, requests.size)
         assertTrue(requests.all { it == requests.first() })
     }
@@ -206,7 +208,7 @@ class WriteApiTest {
             exchange.requestBody.readBytes()
             calls.incrementAndGet()
         }) { api ->
-            val op = GroupOperation(api.connection.url.toString(), groupId, messageId, "一回だけ", 1)
+            val op = GroupOperation(api.connection.url.toString(), groupId, messageId, "一回だけ", 1, GroupTarget("朝会", listOf(GroupMember("a", "開発A"), GroupMember("b", "開発B")), "メンションされたBotのみ"))
             assertEquals(ApiError.UNKNOWN_RESULT, failureFrom { api.sendGroupMessage(op) })
         }
         assertEquals(1, calls.get())

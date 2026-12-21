@@ -104,16 +104,30 @@ data class GroupTarget(val name: String, val members: List<GroupMember>, val rep
 @Serializable
 data class GroupMember(val id: String, val name: String)
 
-// A blank name is shown as the list's name; without members or a replier there is nothing to approve.
-internal fun GroupTarget.usable() = replyTo.isNotBlank() && members.isNotEmpty() &&
+// The server refuses a send whose target has a blank name, no members or no replier, so none of those can be approved.
+internal fun GroupTarget.usable() = name.isNotBlank() && replyTo.isNotBlank() && members.isNotEmpty() &&
     members.all { it.id.isNotBlank() && it.name.isNotBlank() }
 
-/** One send: its id, text and target revision never change, so a confirmed retry is the same operation. */
+/** A revision and who it reaches, approved as one; a null [target] is never sendable and only equals itself. */
 @Serializable
-internal data class GroupOperation(val connection: String, val groupId: String, val messageId: String, val text: String, val revision: Long)
+internal data class Addressee(val revision: Long, val target: GroupTarget?)
+
+internal val GroupMessages.addressee get() = Addressee(revision, target)
+
+/**
+ * One send: its id, text, revision and target never change, so a confirmed retry is the same operation.
+ * Records stored before targets existed decode with a null [target]; they are never sent again.
+ */
+@Serializable
+internal data class GroupOperation(
+    val connection: String, val groupId: String, val messageId: String, val text: String, val revision: Long,
+    val target: GroupTarget? = null,
+) {
+    val addressee get() = Addressee(revision, target)
+}
 
 @Serializable
-private data class GroupSend(val text: String, val revision: Long, val messageId: String)
+private data class GroupSend(val text: String, val revision: Long, val messageId: String, val target: GroupTarget)
 
 private val groupMessageId = Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 
@@ -541,10 +555,11 @@ internal class OrcaApi(
     }
 
     suspend fun sendGroupMessage(operation: GroupOperation) {
+        val target = operation.target?.takeIf { it.usable() }
         if (operation.connection != connection.url.toString() || !validGroupText(operation.text) ||
-            operation.revision < 1 || !groupMessageId.matches(operation.messageId)
+            operation.revision < 1 || !groupMessageId.matches(operation.messageId) || target == null
         ) throw ApiFailure(ApiError.BAD_REQUEST)
-        val body = jsonBody(apiJson.encodeToString(GroupSend(operation.text, operation.revision, operation.messageId)))
+        val body = jsonBody(apiJson.encodeToString(GroupSend(operation.text, operation.revision, operation.messageId, target)))
         if (!post<OkReceipt>(200, request("groups", operation.groupId, "messages").post(body)).ok) {
             throw ApiFailure(ApiError.UNKNOWN_RESULT)
         }

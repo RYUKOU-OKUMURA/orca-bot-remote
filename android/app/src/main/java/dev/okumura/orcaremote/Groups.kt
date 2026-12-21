@@ -145,9 +145,9 @@ internal fun visibleGroups(sidebar: Sidebar?): List<GroupRef> =
     if (sidebar?.groupsAvailable == true) sidebar.groups.distinctBy { it.id } else emptyList()
 
 /**
- * One group's screen state. The draft is addressed to [target], the revision the owner last saw or confirmed;
- * later reads never move it. A send that may have arrived is kept outside the screen (see [loadOperation]) under
- * one id, so reopening the group still shows it and only an explicit retry sends the very same operation again.
+ * One group's screen state. The draft is addressed to [addressee], the revision and target the owner last saw or confirmed,
+ * held as one; later reads never move it. A send that may have arrived is kept outside the screen (see [loadOperation])
+ * under one id, so reopening the group still shows it and only an explicit retry sends the very same operation again.
  */
 internal class GroupChat(
     private val connection: String,
@@ -170,7 +170,9 @@ internal class GroupChat(
 
     var draft by mutableStateOf(savedState.get<String>("draft").orEmpty())
         private set
-    var target by mutableStateOf(savedState.get<Long>("target"))
+    var addressee by mutableStateOf(
+        savedState.get<String>("addressee")?.let { runCatching { apiJson.decodeFromString<Addressee>(it) }.getOrNull() }
+    )
         private set
     /** A send was refused as stale: a read that starts after it, then the owner's confirmation, must come first. */
     var conflicted by mutableStateOf(savedState.get<Boolean>("conflicted") == true)
@@ -178,6 +180,9 @@ internal class GroupChat(
     private var refreshedAfterConflict by mutableStateOf(false)
     private var loadsStarted = 0L
     private var conflictMark = 0L
+    /** Reads that started after the last attempt ended; only those can show the operation did not arrive. */
+    private var attemptMark = 0L
+    private var checkedSinceAttempt by mutableStateOf(false)
 
     var operation by mutableStateOf(
         loadOperation()?.let { runCatching { apiJson.decodeFromString<GroupOperation>(it) }.getOrNull() }
@@ -189,11 +194,18 @@ internal class GroupChat(
     var sendError by mutableStateOf<ApiError?>(null)
         private set
 
-    val needsConfirm: Boolean get() = data.let { it != null && (it.revision != target || conflicted) }
+    val needsConfirm: Boolean get() = data.let { it != null && (it.addressee != addressee || conflicted) }
     val canConfirm: Boolean
         get() = needsConfirm && data?.target != null && !loading && (!conflicted || refreshedAfterConflict)
     val canSend: Boolean
-        get() = data?.target != null && target != null && !needsConfirm && operation == null && !sending && draft.isNotBlank()
+        get() = data != null && addressee?.target != null && !needsConfirm && operation == null && !sending && draft.isNotBlank()
+    /** Only to the very revision and target the operation was made for, as the latest read still shows them, and never once refused. */
+    val canRetry: Boolean
+        get() = operation.let { it != null && it.target != null && data?.addressee == it.addressee } &&
+            !sending && sendError != ApiError.CONFLICT
+    /** After a read that started once the last attempt ended, and never over a different text in the draft. */
+    val canMarkAsNotSent: Boolean
+        get() = operation.let { it != null && (draft.isBlank() || draft == it.text) } && !sending && checkedSinceAttempt
 
     fun edit(text: String) {
         draft = text
@@ -212,10 +224,14 @@ internal class GroupChat(
             val page = fetch()
             data = page
             loadError = null
-            if (target == null) setTarget(page.revision)
+            if (addressee == null) pin(page.addressee)
             if (conflicted && started > conflictMark) refreshedAfterConflict = true
             // The owner's own message id is the operation id: once it is in the history, it arrived.
-            operation?.let { op -> if (!sending && page.messages.any { it.id == op.messageId }) settle(op) }
+            operation?.let { op ->
+                if (sending) return@let
+                if (page.messages.any { it.id == op.messageId }) settle(op)
+                else if (started > attemptMark) checkedSinceAttempt = true
+            }
         } catch (failure: ApiFailure) {
             loadError = failure.error
             // A page that breaks the contract (such as a missing revision) leaves nothing safe to address.
@@ -226,10 +242,10 @@ internal class GroupChat(
         }
     }
 
-    /** Approves only [shown], the revision whose name, members and replier were on screen when the owner tapped. */
-    fun confirm(shown: Long) {
-        if (!canConfirm || data?.revision != shown) return
-        setTarget(shown)
+    /** Approves only [shown], the revision, name, members and replier that were on screen when the owner tapped. */
+    fun confirm(shown: Addressee) {
+        if (!canConfirm || data?.addressee != shown) return
+        pin(shown)
         conflicted = false
         savedState["conflicted"] = false
         sendError = null
@@ -241,7 +257,8 @@ internal class GroupChat(
             sendError = ApiError.BAD_REQUEST
             return
         }
-        val op = GroupOperation(connection, groupId, newId(), draft, target!!)
+        val to = addressee!!
+        val op = GroupOperation(connection, groupId, newId(), draft, to.revision, to.target)
         // Stored before the request leaves, so even a killed app knows the send may have arrived.
         // Unsaved means unsent: nothing goes out, the draft stays, and the next try is a new operation.
         if (!keep(op)) {
@@ -252,34 +269,48 @@ internal class GroupChat(
         attempt(op, fresh = true)
     }
 
-    /** The owner confirmed: the same id, text and revision go again; the server refuses a duplicate id. */
+    /** The owner confirmed: the same id, text, revision and target go again; the server refuses a duplicate id. */
     fun retry() {
         val op = operation ?: return
-        if (!sending) attempt(op, fresh = false)
+        if (canRetry) attempt(op, fresh = false)
     }
 
     fun markAsSent() {
         operation?.let { if (!sending) settle(it) }
     }
 
-    /** The owner checked the conversation and it never arrived: the text goes back to an empty draft, nothing is sent. */
+    /**
+     * The owner checked the conversation and it never arrived: the text goes back to the draft, nothing is sent,
+     * and the draft is addressed to where the text was meant to go, so any change since needs confirming again.
+     */
     fun markAsNotSent() {
         val op = operation ?: return
-        if (sending) return
+        if (!canMarkAsNotSent) return
         keep(null)
-        if (draft.isBlank()) edit(op.text)
+        edit(op.text)
+        pin(op.addressee)
         sendError = null
     }
 
     private fun attempt(op: GroupOperation, fresh: Boolean) {
         sending = true
         sendError = null
+        checkedSinceAttempt = false
         viewModelScope.launch {
             try {
-                post(op)
-                settle(op)
-                load(afterCurrent = true)
-            } catch (failure: ApiFailure) {
+                val failure = try {
+                    post(op)
+                    null
+                } catch (failure: ApiFailure) {
+                    failure
+                }
+                attemptMark = loadsStarted
+                checkedSinceAttempt = false
+                if (failure == null) {
+                    settle(op)
+                    load(afterCurrent = true)
+                    return@launch
+                }
                 sendError = failure.error
                 // Only a first attempt that the server refused is known not to have arrived; an earlier try still might.
                 if (fresh && failure.error != ApiError.UNKNOWN_RESULT) keep(null)
@@ -315,9 +346,9 @@ internal class GroupChat(
         return saved
     }
 
-    private fun setTarget(revision: Long) {
-        target = revision
-        savedState["target"] = revision
+    private fun pin(to: Addressee) {
+        addressee = to
+        savedState["addressee"] = apiJson.encodeToString(to)
     }
 }
 
@@ -409,30 +440,41 @@ internal fun GroupScreen(api: OrcaApi, groupId: String, name: String, back: () -
                 val error = chat.sendError
                 when {
                     operation != null && !chat.sending -> {
-                        val refused = error == ApiError.CONFLICT
-                        Text(when (error) {
-                            null, ApiError.UNKNOWN_RESULT -> ApiError.UNKNOWN_RESULT.text
-                            ApiError.CONFLICT -> "同じ内容は送り直せませんでした。会話に届いているかを確かめて選んでください。"
+                        val data = chat.data
+                        // Why the same operation cannot go again, if it cannot; then only the owner's reading of the conversation ends it.
+                        val stuck = when {
+                            error == ApiError.CONFLICT -> "同じ内容は送り直せませんでした。"
+                            operation.target == null -> "以前の送信は送信先の記録がないため送り直せません。"
+                            data?.target != null && data.addressee != operation.addressee -> "送信先が変わったため同じ内容は送り直せません。"
+                            else -> null
+                        }
+                        Text(when {
+                            stuck != null -> stuck + "会話に届いているかを確かめて選んでください。"
+                            error == null -> ApiError.UNKNOWN_RESULT.text
                             else -> error.text
                         }, notice, color = MaterialTheme.colorScheme.error)
+                        if (stuck != null && chat.draft.isNotBlank() && chat.draft != operation.text) Text(
+                            "入力欄に別の文章があるため、下書きには戻せません。",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OrcaTextButton(onClick = chat::markAsSent) { Text("送信済みとして閉じる") }
-                            // The same id is refused again, so only the owner's reading of the conversation can end it.
-                            if (refused) OrcaTextButton(onClick = chat::markAsNotSent) { Text("未着として下書きに戻す") }
-                            else OrcaTextButton(onClick = { resend = true }) { Text("同じ内容で再送") }
+                            if (stuck != null) OrcaTextButton(onClick = chat::markAsNotSent, enabled = chat.canMarkAsNotSent) {
+                                Text("未着として下書きに戻す")
+                            } else OrcaTextButton(onClick = { resend = true }, enabled = chat.canRetry) { Text("同じ内容で再送") }
                         }
                     }
                     chat.needsConfirm -> {
+                        val shown = chat.data?.addressee
                         // The server answers 409 alike for a changed group and for a refused @mention or replier;
-                        // only a changed revision tells them apart, so an unchanged one points at the text.
-                        Text(if (chat.data?.revision != chat.target) "送信先のグループが変わりました。最新の会話を確認してから送ってください。"
+                        // only a changed revision or target tells them apart, so an unchanged one points at the text.
+                        Text(if (shown != chat.addressee) "送信先のグループが変わりました。最新の会話を確認してから送ってください。"
                             else "送れませんでした。@での宛先指定や返信の担当を見直すか、最新の会話を確認してください。",
                             notice, color = MaterialTheme.colorScheme.error)
-                        val shown = chat.data?.revision
-                        val target = chat.data?.target
+                        val target = shown?.target
                         if (target != null) GroupTargetSummary(target, title)
                         else Text(MissingTarget, color = MaterialTheme.colorScheme.error)
-                        // Captures the revision drawn above, so a read landing before the tap is never approved unseen.
+                        // Captures the revision and target drawn above, so a read landing before the tap is never approved unseen.
                         OrcaTextButton(onClick = { shown?.let(chat::confirm) }, enabled = chat.canConfirm) { Text("この送信先で続ける") }
                     }
                     chat.data != null && chat.data?.target == null -> Text(MissingTarget, notice, color = MaterialTheme.colorScheme.error)

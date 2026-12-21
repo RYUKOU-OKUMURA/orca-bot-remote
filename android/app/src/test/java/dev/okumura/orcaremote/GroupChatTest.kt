@@ -31,11 +31,12 @@ class GroupChatTest {
     @After fun resetMain() = Dispatchers.resetMain()
 
     private val members = listOf(GroupMember("a", "開発A"))
-    private fun page(revision: Long, vararg ids: String, target: GroupTarget? = GroupTarget("朝会", members, "全員")) =
+    private val morning = GroupTarget("朝会", members, "全員")
+    private fun page(revision: Long, vararg ids: String, target: GroupTarget? = morning) =
         GroupMessages(revision, ids.map { GroupMessage(it, "owner", "あなた", "t", 1) }, target = target)
 
-    private fun chat(connection: String = "https://a.example/", group: String = "g") = GroupChat(
-        connection, group, SavedStateHandle(),
+    private fun chat(connection: String = "https://a.example/", group: String = "g", state: SavedStateHandle = SavedStateHandle()) = GroupChat(
+        connection, group, state,
         loadOperation = { stored }, saveOperation = {
             stored = it
             if (saveFails == true) throw IllegalStateException()
@@ -64,7 +65,7 @@ class GroupChatTest {
         assertTrue(chat.canSend)
         chat.send()
         main.scheduler.runCurrent()
-        assertEquals(listOf(GroupOperation("https://a.example/", "g", "id-1", "全員へ", 3)), posts)
+        assertEquals(listOf(GroupOperation("https://a.example/", "g", "id-1", "全員へ", 3, morning)), posts)
         assertEquals("", chat.draft)
         assertNull(stored)
     }
@@ -74,14 +75,14 @@ class GroupChatTest {
         val chat = chat().loaded(page(3))
         chat.edit("全員へ")
         chat.loaded(page(4))
-        assertEquals(3L, chat.target)
+        assertEquals(3L, chat.addressee?.revision)
         assertTrue(chat.needsConfirm)
         assertFalse(chat.canSend)
         chat.send()
         main.scheduler.runCurrent()
         assertTrue(posts.isEmpty())
         assertEquals("全員へ", chat.draft)
-        chat.confirm(chat.data!!.revision)
+        chat.confirm(chat.data!!.addressee)
         chat.send()
         main.scheduler.runCurrent()
         assertEquals(4L, posts.single().revision)
@@ -110,7 +111,7 @@ class GroupChatTest {
         chat.loaded(page(3))
         assertTrue(chat.canConfirm)
         assertFalse(chat.canSend)
-        chat.confirm(chat.data!!.revision)
+        chat.confirm(chat.data!!.addressee)
         outcome = null
         chat.send()
         main.scheduler.runCurrent()
@@ -144,10 +145,9 @@ class GroupChatTest {
         val op = posts.single()
         assertEquals(op, first.operation)
 
-        val reopened = chat().loaded(page(5))
+        val reopened = chat().loaded(page(3))
         assertEquals(op, reopened.operation)
         reopened.edit("別の文")
-        reopened.confirm(reopened.data!!.revision)
         assertFalse(reopened.canSend)
         reopened.send()
         main.scheduler.runCurrent()
@@ -157,11 +157,11 @@ class GroupChatTest {
         assertNull(chat(group = "other").operation)
         assertNull(chat(connection = "https://b.example/").operation)
 
-        outcome = ApiError.CONFLICT
         reopened.retry()
         main.scheduler.runCurrent()
         assertEquals(listOf(op, op), posts)
         assertEquals(op, reopened.operation)
+        assertTrue(reopened.canRetry)
         outcome = null
         reopened.retry()
         main.scheduler.runCurrent()
@@ -220,11 +220,11 @@ class GroupChatTest {
         chat.loaded(page(4, target = null))
         assertTrue(chat.needsConfirm)
         assertFalse(chat.canConfirm)
-        chat.confirm(4)
-        assertEquals(3L, chat.target)
+        chat.confirm(Addressee(4, null))
+        assertEquals(3L, chat.addressee?.revision)
         chat.loaded(page(4))
-        chat.confirm(4)
-        assertEquals(4L, chat.target)
+        chat.confirm(chat.data!!.addressee)
+        assertEquals(4L, chat.addressee?.revision)
         chat.send()
         main.scheduler.runCurrent()
         assertEquals(listOf(4L), posts.map { it.revision })
@@ -233,13 +233,13 @@ class GroupChatTest {
     @Test
     fun onlyTheRevisionOnScreenCanBeApproved() {
         val chat = chat().loaded(page(3))
-        chat.loaded(page(4, target = GroupTarget("朝会（新）", members, "開発A")))
+        val drawn = chat.loaded(page(4, target = GroupTarget("朝会（新）", members, "開発A"))).data!!.addressee
         chat.loaded(page(5, target = GroupTarget("夜会", members, "全員")))
-        chat.confirm(4) // Drawn before the newer read landed.
-        assertEquals(3L, chat.target)
+        chat.confirm(drawn) // Drawn before the newer read landed.
+        assertEquals(3L, chat.addressee?.revision)
         assertTrue(chat.needsConfirm)
-        chat.confirm(5)
-        assertEquals(5L, chat.target)
+        chat.confirm(chat.data!!.addressee)
+        assertEquals(5L, chat.addressee?.revision)
         assertFalse(chat.needsConfirm)
     }
 
@@ -312,5 +312,124 @@ class GroupChatTest {
         assertNull(stored)
         assertEquals("", chat.draft)
         assertEquals(2, posts.size)
+    }
+
+    private fun uncertain(text: String = "全員へ"): GroupOperation {
+        outcome = ApiError.UNKNOWN_RESULT
+        chat().loaded(page(3)).apply { edit(text); send() }
+        main.scheduler.runCurrent()
+        return posts.single()
+    }
+
+    @Test
+    fun theSameRevisionWithSwappedNamesNeedsConfirmingAgain() {
+        val state = SavedStateHandle()
+        val two = listOf(GroupMember("a", "開発A"), GroupMember("b", "開発B"))
+        val swapped = listOf(GroupMember("a", "開発B"), GroupMember("b", "開発A"))
+        val chat = chat(state = state).loaded(page(3, target = GroupTarget("朝会", two, "開発A")))
+        chat.edit("全員へ")
+        val before = chat.data!!.addressee
+        chat.loaded(page(3, target = GroupTarget("朝会", swapped, "開発A")))
+        assertTrue(chat.needsConfirm)
+        assertFalse(chat.canSend)
+        val drawn = chat.data!!.addressee
+        chat.loaded(page(3, target = GroupTarget("朝会", swapped, "全員")))
+        chat.confirm(drawn) // Same revision, but the replier on screen is not the latest one.
+        assertEquals(before, chat.addressee)
+        chat.loaded(page(3, target = GroupTarget("朝会", swapped, "開発A")))
+        // The pinned pair outlives the process, so a restored screen does not adopt the newer read silently.
+        assertTrue(chat(state = state).loaded(page(3, target = GroupTarget("朝会", swapped, "開発A"))).needsConfirm)
+        chat.confirm(chat.data!!.addressee)
+        chat.send()
+        main.scheduler.runCurrent()
+        assertEquals(GroupTarget("朝会", swapped, "開発A"), posts.single().target)
+        assertEquals(3L, posts.single().revision)
+    }
+
+    @Test
+    fun aRecordFromBeforeTargetsIsNeverSentAgainNorGivenAGuessedTarget() {
+        stored = """{"connection":"https://a.example/","groupId":"g","messageId":"id-0","text":"昔の文","revision":3}"""
+        val chat = chat().loaded(page(3))
+        assertNull(chat.operation!!.target)
+        assertFalse(chat.canRetry)
+        chat.retry()
+        main.scheduler.runCurrent()
+        assertTrue(posts.isEmpty())
+        chat.markAsNotSent()
+        assertEquals("昔の文", chat.draft)
+        // The text's target is unknown, so even the unchanged revision has to be confirmed first.
+        assertTrue(chat.needsConfirm)
+        assertFalse(chat.canSend)
+        chat.confirm(chat.data!!.addressee)
+        chat.send()
+        main.scheduler.runCurrent()
+        assertEquals(listOf(GroupOperation("https://a.example/", "g", "id-1", "昔の文", 3, morning)), posts)
+    }
+
+    @Test
+    fun aChangedTargetStopsTheRetryAndTheReturnedTextNeedsConfirming() {
+        val op = uncertain()
+        val chat = chat().loaded(page(3, target = GroupTarget("朝会", members, "開発A")))
+        assertFalse(chat.canRetry)
+        chat.retry()
+        main.scheduler.runCurrent()
+        assertEquals(listOf(op), posts)
+        chat.markAsNotSent()
+        assertEquals("全員へ", chat.draft)
+        assertEquals(op.addressee, chat.addressee)
+        assertTrue(chat.needsConfirm)
+        assertFalse(chat.canSend)
+    }
+
+    @Test
+    fun notArrivedNeedsAReadStartedAfterTheRefusalAndAnArrivalStillSettlesLater() {
+        val op = uncertain()
+        val chat = chat().loaded(page(3))
+        chat.refresh() // Already reading when the retry is refused.
+        main.scheduler.runCurrent()
+        outcome = ApiError.CONFLICT
+        chat.retry()
+        main.scheduler.runCurrent()
+        assertTrue(chat.canRetry.not())
+        pages.trySend(page(3)) // The earlier read: it started before the refusal.
+        main.scheduler.runCurrent()
+        assertFalse(chat.canMarkAsNotSent)
+        chat.markAsNotSent()
+        assertEquals(op, chat.operation)
+        pages.trySend(ApiError.CONNECTION) // The read after the refusal fails.
+        main.scheduler.runCurrent()
+        assertFalse(chat.canMarkAsNotSent)
+        assertEquals(op, chat.operation)
+
+        // Reopened later, the same id is still there and the history settles it once it shows up.
+        val reopened = chat().loaded(page(3, "id-1"))
+        assertNull(reopened.operation)
+        assertNull(stored)
+        assertEquals(listOf(op, op), posts)
+
+        // Before that, a successful read after the refusal would have allowed it.
+        assertTrue(chat.loaded(page(3)).canMarkAsNotSent)
+    }
+
+    @Test
+    fun anotherDraftIsNeitherOverwrittenNorMergedAndTheRecordStays() {
+        val op = uncertain()
+        val chat = chat().loaded(page(3))
+        outcome = ApiError.CONFLICT
+        chat.retry()
+        main.scheduler.runCurrent()
+        pages.trySend(page(3))
+        main.scheduler.runCurrent()
+        chat.edit("別の文")
+        assertFalse(chat.canMarkAsNotSent)
+        chat.markAsNotSent()
+        assertEquals("別の文", chat.draft)
+        assertEquals(op, chat.operation)
+        assertEquals(op, apiJson.decodeFromString<GroupOperation>(stored!!))
+        chat.edit("全員へ") // The very same text is no conflict.
+        chat.markAsNotSent()
+        assertEquals("全員へ", chat.draft)
+        assertNull(chat.operation)
+        assertEquals(listOf(op, op), posts)
     }
 }
