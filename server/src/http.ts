@@ -351,8 +351,8 @@ export function createApi({ orcaBin, digest, summaryId, write = createOrcaWrite(
       if (group) {
         if (!uuid.test(group[1])) return send(404, notFound);
         const post = posting ? groupPost(body) : undefined;
-        const names = new Map((await orca.listBots(false)).map(b => [b.id, b.name] as const));
-        return send(200, await withOrcaDeviceSafe(signal, call => conversation(call, names, group[1], post)));
+        const loadNames = async () => new Map((await orca.listBots(false)).map(b => [b.id, b.name] as const));
+        return send(200, await withOrcaDeviceSafe(signal, call => conversation(call, loadNames, group[1], post)));
       }
       if (answer && text !== null && text.length > maxAnswerLength) {
         return send(400, { error: 'bad_request', message: '判断待ちへの回答は前後の空白を含め、8000 UTF-16 コード単位以内で指定してください。' });

@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { profileQuery } from './profile.ts';
 import { uuid, BadInput } from './attachments.ts';
 import { profileDir } from './quota.ts';
@@ -86,13 +87,21 @@ export async function groupsFor(call: Call, visible: Set<string>) {
   return groups.filter(group => exposed(group, visible));
 }
 
+function validTarget(value: unknown): value is ReturnType<typeof targetFor> {
+  if (!value || typeof value !== 'object' || Object.keys(value).length !== 3) return false;
+  const { name, members, replyTo } = value as Record<string, unknown>;
+  const label = (s: unknown) => typeof s === 'string' && !!s.trim();
+  return label(name) && label(replyTo) && Array.isArray(members) && members.length > 0 &&
+    members.every(m => m && Object.keys(m).length === 2 && label(m.id) && label(m.name));
+}
+
 export function groupPost(body: Record<string, unknown>) {
-  const { text, revision, messageId } = body;
-  if (Object.keys(body).some(k => !['text', 'revision', 'messageId'].includes(k)) ||
+  const { text, revision, messageId, target } = body;
+  if (Object.keys(body).some(k => !['text', 'revision', 'messageId', 'target'].includes(k)) ||
       typeof text !== 'string' || !text.trim() || text.length > 10000 ||
       typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 1 ||
-      typeof messageId !== 'string' || !uuid.test(messageId)) throw new BadInput();
-  return { text, revision, messageId };
+      typeof messageId !== 'string' || !uuid.test(messageId) || !validTarget(target)) throw new BadInput();
+  return { text, revision, messageId, target };
 }
 
 // Desktop appends a separate answer only when the reply does not contain it
@@ -121,14 +130,19 @@ function targetFor(group: Group, names: Map<string, string>) {
   return { name: group.name, members, replyTo };
 }
 
-export async function conversation(call: Call, names: Map<string, string>, groupId: string, post?: ReturnType<typeof groupPost>) {
+export async function conversation(call: Call, loadNames: () => Promise<Map<string, string>>, groupId: string, post?: ReturnType<typeof groupPost>) {
+  const { groups } = await call<{ groups: Group[] }>('bots.groups.list');
+  const group = groups.find(g => g.id === groupId);
+  // Orca fences the room revision, but resolves mentions by live bot names.
+  // Refresh names last and send without another await after comparing the target.
+  const names = await loadNames();
   const visible = new Set(names.keys());
-  const group = (await groupsFor(call, visible)).find(g => g.id === groupId);
-  if (!group) throw new OrcaWriteError('not_found');
+  if (!group || !exposed(group, visible)) throw new OrcaWriteError('not_found');
   if (post) {
     const { text, revision, messageId } = post;
-    if (revision !== group.revision) throw new OrcaWriteError('conflict');
-    targetFor(group, names);
+    if (revision !== group.revision || !isDeepStrictEqual(post.target, targetFor(group, names))) {
+      throw new OrcaWriteError('conflict');
+    }
     const result = await call<{ message: Message }>('bots.groups.send',
       { groupId, revision, messageId, text }, true);
     if (result?.message?.id !== messageId || result.message.groupId !== groupId) throw new OrcaWriteError('unknown_result');
