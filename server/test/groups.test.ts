@@ -1,0 +1,62 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { conversation, foldersFor, groupsFor, readFolders } from '../src/groups.ts';
+import { type Call, OrcaWriteError } from '../src/orca-write.ts';
+import { BadInput } from '../src/attachments.ts';
+
+const visible = new Set(['a', 'b']);
+const id = '12345678-abcd-1234-abcd-123456789abc';
+const group = { id, name: 'room', revision: 2, hostId: 'local', members: [{ botId: 'a' }] };
+
+test('フォルダ順と所属順を維持し非公開、別ホスト、重複を除外する', async () => {
+  assert.deepEqual(foldersFor([
+    { id: '2', name: 'B', keys: ['local/b', 'local/private'] },
+    { id: '1', name: 'A', keys: ['local/b', 'other/a', 'local/a'] },
+    { id: '3', name: 'C', keys: ['remote/a'] }
+  ], visible), [{ id: '2', name: 'B', botIds: ['b'] }, { id: '1', name: 'A', botIds: ['a'] }]);
+  await assert.rejects(readFolders(visible, '/dev/null'));
+});
+
+test('公開されていないメンバーがいる宛先や別ホストには送らない', async () => {
+  const list = (async (method: string) => {
+    assert.equal(method, 'bots.groups.list');
+    return { groups: [{ ...group, hostId: 'remote' }, { ...group, members: [{ botId: 'private' }] }] };
+  }) as Call;
+  assert.deepEqual(await groupsFor(list, visible), []);
+  await assert.rejects(conversation(list, visible, id, 'test'), { code: 'not_found' });
+  await assert.rejects(conversation(async () => { throw new OrcaWriteError('write_unavailable'); }, visible, id),
+    { code: 'write_unavailable' });
+});
+
+test('発言と各ターンの返信を展開し内部情報を返さない', async () => {
+  const call = (async (method: string) => method === 'bots.groups.list' ? { groups: [group] } : {
+    group, hasEarlier: false, messages: [{ id: 'm', groupId: id, createdAt: 3, text: 'q', author: { kind: 'owner' },
+      turns: [{ botId: 'a', botName: 'A', reply: 'r', sessionId: 'internal' }] }]
+  }) as Call;
+  assert.deepEqual(await conversation(call, visible, id), { hasEarlier: false, messages: [
+    { id: 'm', author: 'あなた', role: 'owner', text: 'q', createdAt: 3 },
+    { id: 'm/0', author: 'A', role: 'bot', text: 'r', createdAt: 3 }
+  ] });
+});
+
+test('テキスト検証、revision と mutates の伝達、不明時の再送禁止', async () => {
+  let sends = 0;
+  const call = (async (method: string, params: any, mutates: boolean) => {
+    if (method === 'bots.groups.list') return { groups: [group] };
+    assert.equal(method, 'bots.groups.send');
+    assert.equal(mutates, true);
+    assert.equal(params.revision, 2);
+    assert.equal(params.groupId, id);
+    assert.equal(params.text, 'test');
+    sends++;
+    if (sends === 1) throw new OrcaWriteError('unknown_result');
+    if (sends === 2) return {};
+    return { message: { id: params.messageId, groupId: id } };
+  }) as Call;
+  for (const text of [' ', 'x'.repeat(10001)]) await assert.rejects(conversation(call, visible, id, text), BadInput);
+  for (let i = 1; i <= 2; i++) {
+    await assert.rejects(conversation(call, visible, id, 'test'), { code: 'unknown_result' });
+    assert.equal(sends, i);
+  }
+  assert.deepEqual(await conversation(call, visible, id, 'test'), { ok: true });
+});

@@ -1737,3 +1737,15 @@ test('quota の使用/残りは SQLite が正本のプロファイルではそ�
   rmSync(db);
   assert.equal(await readDisplay(dir), 'used');
 });
+
+test('サイドバー・グループにも認証が必要で、不正な宛先と添付は RPC 前に拒否する', async t => {
+  const { bin, calls } = recordOrcaCalls(t);
+  const get = await openApi(t, undefined, bin);
+  await get('/api/sidebar', 401, null);
+  await get('/api/sidebar', 405, 'Bearer test-token', 'POST');
+  await get('/api/groups/' + chat + '/messages', 401, null);
+  await get('/api/groups/not-valid/messages', 404);
+  const post = await writeApi(t, fakeWrite([]), bin);
+  assert.equal((await post('/api/groups/' + chat + '/messages', JSON.stringify({ text: 'hello', attachments: [] }))).status, 400);
+  assert.deepEqual(calls().filter(Boolean), []);
+});
