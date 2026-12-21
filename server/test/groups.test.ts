@@ -4,12 +4,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { conversation, foldersFor, groupsFor, readFolders } from '../src/groups.ts';
+import { conversation, groupPost, foldersFor, groupsFor, readFolders } from '../src/groups.ts';
 import { type Call, OrcaWriteError } from '../src/orca-write.ts';
 import { BadInput } from '../src/attachments.ts';
 
 const visible = new Set(['a', 'b']);
 const id = '12345678-abcd-1234-abcd-123456789abc';
+const post = { text: 'test', revision: 2, messageId: 'abcdefab-abcd-1234-abcd-123456789abc' };
 const group = { id, name: 'room', revision: 2, hostId: 'local', members: [{ botId: 'a' }] };
 
 test('フォルダ順と所属順を維持し非公開、別ホスト、重複を除外する', async () => {
@@ -27,7 +28,7 @@ test('公開されていないメンバーがいる宛先や別ホストには�
     return { groups: [{ ...group, hostId: 'remote' }, { ...group, members: [{ botId: 'private' }] }] };
   }) as Call;
   assert.deepEqual(await groupsFor(list, visible), []);
-  await assert.rejects(conversation(list, visible, id, 'test'), { code: 'not_found' });
+  await assert.rejects(conversation(list, visible, id, post), { code: 'not_found' });
   await assert.rejects(conversation(async () => { throw new OrcaWriteError('write_unavailable'); }, visible, id),
     { code: 'write_unavailable' });
 });
@@ -37,7 +38,7 @@ test('発言と各ターンの返信を展開し内部情報を返さない', as
     group, hasEarlier: false, messages: [{ id: 'm', groupId: id, createdAt: 3, text: 'q', author: { kind: 'owner' },
       turns: [{ botId: 'a', botName: 'A', reply: 'r', sessionId: 'internal' }] }]
   }) as Call;
-  assert.deepEqual(await conversation(call, visible, id), { hasEarlier: false, messages: [
+  assert.deepEqual(await conversation(call, visible, id), { revision: 2, hasEarlier: false, messages: [
     { id: 'm', author: 'あなた', role: 'owner', text: 'q', createdAt: 3 },
     { id: 'm/0', author: 'A', role: 'bot', text: 'r', createdAt: 3 }
   ] });
@@ -50,6 +51,7 @@ test('テキスト検証、revision と mutates の伝達、不明時の再送�
     assert.equal(method, 'bots.groups.send');
     assert.equal(mutates, true);
     assert.equal(params.revision, 2);
+    assert.equal(params.messageId, post.messageId);
     assert.equal(params.groupId, id);
     assert.equal(params.text, 'test');
     sends++;
@@ -57,12 +59,12 @@ test('テキスト検証、revision と mutates の伝達、不明時の再送�
     if (sends === 2) return {};
     return { message: { id: params.messageId, groupId: id } };
   }) as Call;
-  for (const text of [' ', 'x'.repeat(10001)]) await assert.rejects(conversation(call, visible, id, text), BadInput);
+  for (const text of [' ', 'x'.repeat(10001)]) assert.throws(() => groupPost({ ...post, text }), BadInput);
   for (let i = 1; i <= 2; i++) {
-    await assert.rejects(conversation(call, visible, id, 'test'), { code: 'unknown_result' });
+    await assert.rejects(conversation(call, visible, id, post), { code: 'unknown_result' });
     assert.equal(sends, i);
   }
-  assert.deepEqual(await conversation(call, visible, id, 'test'), { ok: true });
+  assert.deepEqual(await conversation(call, visible, id, post), { ok: true });
 });
 
 test('正常なuiのフォルダ未設定だけ空として扱い、不正なJSONや構造、欠落行は拒否する', async t => {
@@ -77,4 +79,29 @@ test('正常なuiのフォルダ未設定だけ空として扱い、不正なJSO
     sql(`update profile_state_documents set payload='${payload}'`);
     await assert.rejects(readFolders(visible, dir));
   }
+});
+
+test('混在グループは一覧、履歴、送信で拒否し、一覧後の混入も検出する', async () => {
+  const mixed = { ...group, remoteMembers: [{ botId: 'a' }] };
+  const list = (async (method: string) => {
+    assert.equal(method, 'bots.groups.list');
+    return { groups: [mixed] };
+  }) as Call;
+  assert.deepEqual(await groupsFor(list, visible), []);
+  for (const input of [undefined, post]) await assert.rejects(conversation(list, visible, id, input), { code: 'not_found' });
+  const changed = (async (method: string) => method === 'bots.groups.list' ? { groups: [group] } : { group: mixed }) as Call;
+  await assert.rejects(conversation(changed, visible, id), { code: 'not_found' });
+});
+
+test('画面のrevisionと操作IDを必須にし、古いrevisionを差し替えて送信しない', async () => {
+  assert.deepEqual(groupPost(post), post);
+  for (const value of [{ text: 'x' }, { ...post, revision: 0 }, { ...post, revision: 1.1 },
+    { ...post, messageId: 'bad' }, { ...post, messageId: undefined }, { ...post, extra: 1 }]) {
+    assert.throws(() => groupPost(value), BadInput);
+  }
+  const call = (async (method: string) => {
+    assert.equal(method, 'bots.groups.list');
+    return { groups: [group] };
+  }) as Call;
+  await assert.rejects(conversation(call, visible, id, { ...post, revision: 1 }), { code: 'conflict' });
 });

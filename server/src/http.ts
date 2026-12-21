@@ -8,7 +8,7 @@ import { modelOptions, parseCommand } from './commands.ts';
 import { createTasks, TasksError } from './tasks.ts';
 import { createAppRelease } from './app-release.ts';
 import { createEvents } from './events.ts';
-import { conversation, sidebar, withOrcaDeviceSafe } from './groups.ts';
+import { conversation, groupPost, sidebar, withOrcaDeviceSafe } from './groups.ts';
 import { createChatImages } from './chat-images.ts';
 
 const BOTS = /^\/api\/bots$/;
@@ -350,9 +350,9 @@ export function createApi({ orcaBin, digest, summaryId, write = createOrcaWrite(
       }
       if (group) {
         if (!uuid.test(group[1])) return send(404, notFound);
-        if (posting && (Object.keys(body).some(key => key !== 'text') || text!.length > 10000)) throw new BadInput();
+        const post = posting ? groupPost(body) : undefined;
         const visible = new Set((await orca.listBots(false)).map(b => b.id));
-        return send(200, await withOrcaDeviceSafe(signal, call => conversation(call, visible, group[1], text ?? undefined)));
+        return send(200, await withOrcaDeviceSafe(signal, call => conversation(call, visible, group[1], post)));
       }
       if (answer && text !== null && text.length > maxAnswerLength) {
         return send(400, { error: 'bad_request', message: '判断待ちへの回答は前後の空白を含め、8000 UTF-16 コード単位以内で指定してください。' });
@@ -493,7 +493,7 @@ export function createApi({ orcaBin, digest, summaryId, write = createOrcaWrite(
         if (error instanceof BadInput) return send(400, { error: 'bad_request', message: error.message || '本文の形式、値、またはサイズが無効です。' });
         const code = error instanceof OrcaWriteError ? error.code : 'orca_failed';
         if (code === 'not_found') return send(404, notFound);
-        if (code === 'conflict') return send(409, { error: 'conflict', message: '質問が更新されました。' });
+        if (code === 'conflict') return send(409, { error: code, message: group ? '会話を更新して送信先を確認してください。' : '質問が更新されました。' });
         return send(code === 'write_unavailable' ? 503 : 502, { error: code, message: writeErrors[code] });
       }
       return send(502, { error: 'orca_failed', message: 'Orca の読み取りに失敗しました。' });

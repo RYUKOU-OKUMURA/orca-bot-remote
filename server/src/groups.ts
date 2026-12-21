@@ -1,5 +1,4 @@
 import { execFile } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -8,7 +7,7 @@ import { profileDir } from './quota.ts';
 import { type Call, OrcaWriteError, readDevice, withOrcaDevice } from './orca-write.ts';
 
 type Folder = { id: string; name: string; keys: string[] };
-type Group = { id: string; name: string; revision: number; hostId: string; members: { botId: string }[] };
+type Group = { id: string; name: string; revision: number; hostId: string; remoteMembers?: unknown[]; members: { botId: string }[] };
 type Message = {
   id: string; groupId: string; threadId?: string; text: string; createdAt: number;
   author: { kind: 'owner' | 'bot'; id?: string; name?: string };
@@ -42,7 +41,8 @@ export async function readFolders(visible: Set<string>, dir = profileDir) {
 }
 
 function exposed(group: Group, visible: Set<string>) {
-  return group.hostId === 'local' && uuid.test(group.id) && typeof group.name === 'string' &&
+  return (group.remoteMembers === undefined || (Array.isArray(group.remoteMembers) && group.remoteMembers.length === 0)) &&
+    group.hostId === 'local' && uuid.test(group.id) && typeof group.name === 'string' &&
     Number.isSafeInteger(group.revision) && group.members.length > 0 &&
     group.members.every(member => visible.has(member.botId));
 }
@@ -52,14 +52,23 @@ export async function groupsFor(call: Call, visible: Set<string>) {
   return groups.filter(group => exposed(group, visible));
 }
 
-export async function conversation(call: Call, visible: Set<string>, groupId: string, text?: string) {
-  if (text !== undefined && (!text.trim() || text.length > 10000)) throw new BadInput();
+export function groupPost(body: Record<string, unknown>) {
+  const { text, revision, messageId } = body;
+  if (Object.keys(body).some(k => !['text', 'revision', 'messageId'].includes(k)) ||
+      typeof text !== 'string' || !text.trim() || text.length > 10000 ||
+      typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 1 ||
+      typeof messageId !== 'string' || !uuid.test(messageId)) throw new BadInput();
+  return { text, revision, messageId };
+}
+
+export async function conversation(call: Call, visible: Set<string>, groupId: string, post?: ReturnType<typeof groupPost>) {
   const group = (await groupsFor(call, visible)).find(g => g.id === groupId);
   if (!group) throw new OrcaWriteError('not_found');
-  if (text !== undefined) {
-    const messageId = randomUUID();
+  if (post) {
+    const { text, revision, messageId } = post;
+    if (revision !== group.revision) throw new OrcaWriteError('conflict');
     const result = await call<{ message: Message }>('bots.groups.send',
-      { groupId, revision: group.revision, messageId, text }, true);
+      { groupId, revision, messageId, text }, true);
     if (result?.message?.id !== messageId || result.message.groupId !== groupId) throw new OrcaWriteError('unknown_result');
     return { ok: true };
   }
@@ -79,7 +88,7 @@ export async function conversation(call: Call, visible: Set<string>, groupId: st
     });
     return rows;
   });
-  return { messages, hasEarlier: data.hasEarlier };
+  return { revision: data.group.revision, messages, hasEarlier: data.hasEarlier };
 }
 
 export async function sidebar(visible: Set<string>, signal: AbortSignal, dir?: string) {

@@ -221,6 +221,10 @@ export async function withOrcaDevice<T>(
       if (code === 'unauthorized' || code === 'device_revoked') throw new OrcaWriteError('write_unavailable');
       if (code === 'not_found' && ['agentSession.commands', 'agentSession.options', 'agentSession.setOption',
         'agentSession.conversationCommand'].includes(method)) throw new OrcaWriteError('not_found');
+      if (method === 'bots.groups.send' && code === 'runtime_error' &&
+          ['groupChangedBeforeSend', 'groupEmptyBeforeSend', 'groupMessageIdReused'].includes(reply.error.data?.botFailure?.code)) {
+        throw new OrcaWriteError('conflict');
+      }
       // The question the answer was written for is no longer the item's current one.
       if (method === 'bots.items.owner.comment' && (code === 'item_changed' || code === 'question_closed')) {
         throw new OrcaWriteError('conflict');
