@@ -23,17 +23,24 @@ class GroupChatTest {
     private val posts = mutableListOf<GroupOperation>()
     private var outcome: ApiError? = null
     private var stored: String? = null
+    /** Mimics SharedPreferences: memory takes the value even when the disk write then fails. */
+    private var saveFails: Boolean? = null // null: saves; false: commit returns false; true: throws
     private var ids = 0
 
     @Before fun setMain() = Dispatchers.setMain(main)
     @After fun resetMain() = Dispatchers.resetMain()
 
-    private fun page(revision: Long, vararg ids: String) =
-        GroupMessages(revision, ids.map { GroupMessage(it, "owner", "あなた", "t", 1) })
+    private val members = listOf(GroupMember("a", "開発A"))
+    private fun page(revision: Long, vararg ids: String, target: GroupTarget? = GroupTarget("朝会", members, "全員")) =
+        GroupMessages(revision, ids.map { GroupMessage(it, "owner", "あなた", "t", 1) }, target = target)
 
     private fun chat(connection: String = "https://a.example/", group: String = "g") = GroupChat(
         connection, group, SavedStateHandle(),
-        loadOperation = { stored }, saveOperation = { stored = it },
+        loadOperation = { stored }, saveOperation = {
+            stored = it
+            if (saveFails == true) throw IllegalStateException()
+            saveFails == null
+        },
         fetch = { pages.receive().let { it as? GroupMessages ?: throw ApiFailure(it as ApiError) } },
         post = { op -> posts += op; outcome?.let { throw ApiFailure(it) } },
         newId = { "id-${++ids}" },
@@ -74,7 +81,7 @@ class GroupChatTest {
         main.scheduler.runCurrent()
         assertTrue(posts.isEmpty())
         assertEquals("全員へ", chat.draft)
-        chat.confirm()
+        chat.confirm(chat.data!!.revision)
         chat.send()
         main.scheduler.runCurrent()
         assertEquals(4L, posts.single().revision)
@@ -103,7 +110,7 @@ class GroupChatTest {
         chat.loaded(page(3))
         assertTrue(chat.canConfirm)
         assertFalse(chat.canSend)
-        chat.confirm()
+        chat.confirm(chat.data!!.revision)
         outcome = null
         chat.send()
         main.scheduler.runCurrent()
@@ -140,7 +147,7 @@ class GroupChatTest {
         val reopened = chat().loaded(page(5))
         assertEquals(op, reopened.operation)
         reopened.edit("別の文")
-        reopened.confirm()
+        reopened.confirm(reopened.data!!.revision)
         assertFalse(reopened.canSend)
         reopened.send()
         main.scheduler.runCurrent()
@@ -187,7 +194,7 @@ class GroupChatTest {
     @Test
     fun anUnreadablePageAfterAGoodOneBlocksSending() {
         var broken = false
-        val chat = GroupChat("https://a.example/", "g", SavedStateHandle(), { null }, {},
+        val chat = GroupChat("https://a.example/", "g", SavedStateHandle(), { null }, { true },
             fetch = { if (broken) throw ApiFailure(ApiError.RESPONSE) else page(3) }, post = { posts += it })
         chat.edit("全員へ")
         chat.refresh()
@@ -201,5 +208,61 @@ class GroupChatTest {
         chat.send()
         main.scheduler.runCurrent()
         assertTrue(posts.isEmpty())
+    }
+
+    @Test
+    fun withoutTargetDetailsNothingCanBeSentOrApproved() {
+        val chat = chat().loaded(page(3, "m", target = null))
+        chat.edit("全員へ")
+        assertEquals(listOf("m"), chat.data!!.messages.map { it.id })
+        assertFalse(chat.canSend)
+        chat.send()
+        chat.loaded(page(4, target = null))
+        assertTrue(chat.needsConfirm)
+        assertFalse(chat.canConfirm)
+        chat.confirm(4)
+        assertEquals(3L, chat.target)
+        chat.loaded(page(4))
+        chat.confirm(4)
+        assertEquals(4L, chat.target)
+        chat.send()
+        main.scheduler.runCurrent()
+        assertEquals(listOf(4L), posts.map { it.revision })
+    }
+
+    @Test
+    fun onlyTheRevisionOnScreenCanBeApproved() {
+        val chat = chat().loaded(page(3))
+        chat.loaded(page(4, target = GroupTarget("朝会（新）", members, "開発A")))
+        chat.loaded(page(5, target = GroupTarget("夜会", members, "全員")))
+        chat.confirm(4) // Drawn before the newer read landed.
+        assertEquals(3L, chat.target)
+        assertTrue(chat.needsConfirm)
+        chat.confirm(5)
+        assertEquals(5L, chat.target)
+        assertFalse(chat.needsConfirm)
+    }
+
+    @Test
+    fun anUnsavedOperationIsNeverPostedAndTheNextTryStartsAfresh() {
+        val chat = chat().loaded(page(3))
+        chat.edit("全員へ")
+        for (failure in listOf(false, true)) {
+            saveFails = failure
+            chat.send()
+            main.scheduler.runCurrent()
+            assertTrue(posts.isEmpty())
+            assertEquals(ApiError.NOT_SAVED, chat.sendError)
+            assertEquals("全員へ", chat.draft)
+            assertNull(chat.operation)
+            assertNull(stored) // The half-written record is taken back, so reopening shows nothing stale.
+            assertNull(chat().operation)
+            assertTrue(chat.canSend)
+        }
+        saveFails = null
+        chat.send()
+        main.scheduler.runCurrent()
+        assertEquals(listOf("id-3"), posts.map { it.messageId })
+        assertEquals("", chat.draft)
     }
 }

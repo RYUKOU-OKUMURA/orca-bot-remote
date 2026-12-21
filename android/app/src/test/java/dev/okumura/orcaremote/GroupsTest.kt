@@ -77,6 +77,35 @@ class GroupsTest {
     }
 
     @Test
+    fun topLevelInterleavesFoldersAndLooseItemsAndKeepsTheRestAfter() {
+        val sidebar = Sidebar(
+            folders = listOf(
+                SidebarFolder("f1", "開発", emptyList(), items = listOf(bot("bot", "a"), bot("group", "g1"))),
+                SidebarFolder("f2", "発信", emptyList(), items = listOf(bot("bot", "c"))),
+                SidebarFolder("f3", "経理", emptyList(), items = listOf(bot("bot", "d"))),
+            ),
+            groups = groups, foldersAvailable = true, groupsAvailable = true,
+            looseItems = listOf(bot("bot", "main"), bot("group", "g2"), bot("bot", "b")),
+            topLevel = listOf(bot("group", "g2"), bot("folder", "f2"), bot("bot", "main"), bot("bot", "b"), bot("folder", "f1"),
+                bot("folder", "f2"), bot("bot", "a"), bot("folder", "gone"), bot("bot", "gone"), bot("task", "x")),
+        )
+        assertEquals(listOf(
+            null to listOf("group:g2"),
+            "f2" to listOf("bot:c"),
+            null to listOf("bot:main", "bot:b"),
+            "f1" to listOf("bot:a", "group:g1"),
+            "f3" to listOf("bot:d"),
+            null to listOf("group:g3"),
+        ), entries(homeLayout(bots, sidebar)))
+        // Without it, the usual order: folders, then loose items.
+        assertEquals(listOf("f1", "f2", "f3", null), homeLayout(bots, sidebar.copy(topLevel = null)).sections.map { it.folder?.id })
+        // It never applies to the bot-only layout.
+        assertEquals(listOf(null to listOf("bot:main", "bot:b", "bot:c", "bot:d"), "f1" to listOf("bot:a")),
+            entries(homeLayout(bots, Sidebar(listOf(SidebarFolder("f1", "開発", listOf("a"))), foldersAvailable = true,
+                topLevel = listOf(bot("bot", "d"), bot("folder", "f1"))))))
+    }
+
+    @Test
     fun withoutMixedItemsTheBotOnlyLayoutAndGroupHeadingStay() {
         val folders = listOf(SidebarFolder("f1", "開発", listOf("a")))
         for (sidebar in listOf(

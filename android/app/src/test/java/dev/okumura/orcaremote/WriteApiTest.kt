@@ -138,7 +138,11 @@ class WriteApiTest {
         val rows = """"messages":[{"id":"m","role":"owner","author":"あなた","text":"q","createdAt":3},""" +
             """{"id":"reply/op","role":"bot","author":"A","text":"r","createdAt":3}],"hasEarlier":true"""
         val bodies = ArrayDeque(listOf(
-            200 to """{"revision":4,$rows}""",
+            200 to """{"revision":4,$rows,"target":{"name":"朝会","members":[{"id":"a","name":"A"}],"replyTo":"全員が返信"}}""",
+            200 to """{"revision":4,$rows,"target":{"name":"","members":[{"id":"a","name":"A"}],"replyTo":"メンションされたBotのみ"}}""",
+            200 to """{"revision":4,$rows,"target":{"name":"朝会","members":[],"replyTo":"全員"}}""",
+            200 to """{"revision":4,$rows,"target":{"name":"朝会","members":[{"id":"a","name":"A"}]}}""",
+            200 to """{"revision":4,$rows,"target":"朝会"}""",
             200 to """{$rows}""", 200 to """{"revision":"4",$rows}""", 200 to """{"revision":0,$rows}""",
             200 to """{"revision":4.5,$rows}""", 200 to """{"revision":null,$rows}""", 200 to """{"revision":4}""",
             503 to "{}", 404 to "{}",
@@ -150,9 +154,12 @@ class WriteApiTest {
             val (status, body) = bodies.removeFirst()
             exchange.reply(status, body)
         }) { api ->
-            assertEquals(GroupMessages(4, listOf(
-                GroupMessage("m", "owner", "あなた", "q", 3), GroupMessage("reply/op", "bot", "A", "r", 3),
-            ), hasEarlier = true), api.groupMessages("g-1"))
+            val messages = listOf(GroupMessage("m", "owner", "あなた", "q", 3), GroupMessage("reply/op", "bot", "A", "r", 3))
+            assertEquals(GroupMessages(4, messages, hasEarlier = true,
+                target = GroupTarget("朝会", listOf(GroupMember("a", "A")), "全員が返信")), api.groupMessages("g-1"))
+            assertEquals(GroupTarget("", listOf(GroupMember("a", "A")), "メンションされたBotのみ"), api.groupMessages("g-1").target)
+            // A missing or unusable target leaves the history readable but gives nothing to send to.
+            repeat(3) { assertEquals(GroupMessages(4, messages, hasEarlier = true), api.groupMessages("g-1")) }
             repeat(6) { assertEquals(ApiError.RESPONSE, failureFrom { api.groupMessages("g-1") }) }
             assertEquals(ApiError.WRITE_UNAVAILABLE, failureFrom { api.groupMessages("g-1") })
             assertEquals(ApiError.NOT_FOUND, failureFrom { api.groupMessages("g-1") })

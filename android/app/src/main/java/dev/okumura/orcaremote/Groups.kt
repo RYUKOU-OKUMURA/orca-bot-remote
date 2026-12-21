@@ -16,6 +16,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
@@ -106,7 +107,37 @@ internal fun homeLayout(bots: List<Bot>, sidebar: Sidebar?): HomeLayout {
     val rest = bots.filter { "bot/${it.id}" !in placed }.map { HomeEntry.BotEntry(it) } +
         groups.filter { "group/${it.id}" !in placed }.map { HomeEntry.GroupEntry(it) }
     val all = looseEntries + rest
-    return HomeLayout(if (all.isEmpty()) sections else sections + HomeSection(null, all), emptyList())
+    val top = sidebar.topLevel ?: return HomeLayout(if (all.isEmpty()) sections else sections + HomeSection(null, all), emptyList())
+    // The owner's manual order: folders and loose items interleaved; anything it does not mention keeps the usual place after.
+    fun key(entry: HomeEntry) = when (entry) {
+        is HomeEntry.BotEntry -> "bot/" + entry.bot.id
+        is HomeEntry.GroupEntry -> "group/" + entry.group.id
+    }
+    val folderById = sections.associateBy { it.folder!!.id }
+    val looseByKey = all.associateBy(::key)
+    val used = mutableSetOf<String>()
+    val ordered = mutableListOf<HomeSection>()
+    var run = mutableListOf<HomeEntry>()
+    fun flush() {
+        if (run.isNotEmpty()) ordered += HomeSection(null, run)
+        run = mutableListOf()
+    }
+    for (item in top) {
+        val section = if (item.kind == "folder") folderById[item.id] else null
+        val entry = if (item.kind == "bot" || item.kind == "group") looseByKey[item.kind + "/" + item.id] else null
+        if ((section == null && entry == null) || !used.add(item.kind + "/" + item.id)) continue
+        if (section != null) {
+            flush()
+            ordered += section
+        } else run += entry!!
+    }
+    sections.filter { "folder/${it.folder!!.id}" !in used }.forEach {
+        flush()
+        ordered += it
+    }
+    run += all.filter { key(it) !in used }
+    flush()
+    return HomeLayout(ordered, emptyList())
 }
 
 /** Groups to list on the home screen; none when the server could not read them. */
@@ -123,7 +154,8 @@ internal class GroupChat(
     private val groupId: String,
     private val savedState: SavedStateHandle,
     private val loadOperation: () -> String?,
-    private val saveOperation: (String?) -> Unit,
+    /** False (or a throw) when the record may not have reached storage. */
+    private val saveOperation: (String?) -> Boolean,
     private val fetch: suspend () -> GroupMessages,
     private val post: suspend (GroupOperation) -> Unit,
     private val newId: () -> String = { UUID.randomUUID().toString() },
@@ -158,9 +190,10 @@ internal class GroupChat(
         private set
 
     val needsConfirm: Boolean get() = data.let { it != null && (it.revision != target || conflicted) }
-    val canConfirm: Boolean get() = needsConfirm && !loading && (!conflicted || refreshedAfterConflict)
+    val canConfirm: Boolean
+        get() = needsConfirm && data?.target != null && !loading && (!conflicted || refreshedAfterConflict)
     val canSend: Boolean
-        get() = data != null && target != null && !needsConfirm && operation == null && !sending && draft.isNotBlank()
+        get() = data?.target != null && target != null && !needsConfirm && operation == null && !sending && draft.isNotBlank()
 
     fun edit(text: String) {
         draft = text
@@ -193,9 +226,10 @@ internal class GroupChat(
         }
     }
 
-    fun confirm() {
-        if (!canConfirm) return
-        setTarget(data!!.revision)
+    /** Approves only [shown], the revision whose name, members and replier were on screen when the owner tapped. */
+    fun confirm(shown: Long) {
+        if (!canConfirm || data?.revision != shown) return
+        setTarget(shown)
         conflicted = false
         savedState["conflicted"] = false
         sendError = null
@@ -209,7 +243,12 @@ internal class GroupChat(
         }
         val op = GroupOperation(connection, groupId, newId(), draft, target!!)
         // Stored before the request leaves, so even a killed app knows the send may have arrived.
-        keep(op)
+        // Unsaved means unsent: nothing goes out, the draft stays, and the next try is a new operation.
+        if (!keep(op)) {
+            runCatching { saveOperation(null) }
+            sendError = ApiError.NOT_SAVED
+            return
+        }
         attempt(op, fresh = true)
     }
 
@@ -254,9 +293,15 @@ internal class GroupChat(
         sendError = null
     }
 
-    private fun keep(op: GroupOperation?) {
-        operation = op
-        saveOperation(op?.let { apiJson.encodeToString(it) })
+    private fun keep(op: GroupOperation?): Boolean {
+        val saved = try {
+            saveOperation(op?.let { apiJson.encodeToString(it) })
+        } catch (_: Exception) {
+            false
+        }
+        // A clear that did not reach storage may bring the record back after reopening: the safe side.
+        if (saved || op == null) operation = op
+        return saved
     }
 
     private fun setTarget(revision: Long) {
@@ -295,7 +340,9 @@ internal fun GroupScreen(api: OrcaApi, groupId: String, name: String, back: () -
     }
     // Leaving would cancel the request mid-flight and leave its delivery unknown.
     BackHandler(chat.sending) {}
-    Page(name, back = { if (!chat.sending) back() }, action = {
+    // The newest name the server gave; the route's name only until the first read.
+    val title = chat.data?.target?.name?.takeIf { it.isNotBlank() } ?: name
+    Page(title, back = { if (!chat.sending) back() }, action = {
         OrcaTextButton(onClick = { chat.refresh() }, enabled = !chat.loading) { Text("更新") }
     }) { modifier ->
         Column(modifier.imePadding()) {
@@ -367,8 +414,14 @@ internal fun GroupScreen(api: OrcaApi, groupId: String, name: String, back: () -
                         Text(if (chat.data?.revision != chat.target) "送信先のグループが変わりました。最新の会話を確認してから送ってください。"
                             else "送れませんでした。@での宛先指定や返信の担当を見直すか、最新の会話を確認してください。",
                             notice, color = MaterialTheme.colorScheme.error)
-                        OrcaTextButton(onClick = chat::confirm, enabled = chat.canConfirm) { Text("この送信先で続ける") }
+                        val shown = chat.data?.revision
+                        val target = chat.data?.target
+                        if (target != null) GroupTargetSummary(target, title)
+                        else Text(MissingTarget, color = MaterialTheme.colorScheme.error)
+                        // Captures the revision drawn above, so a read landing before the tap is never approved unseen.
+                        OrcaTextButton(onClick = { shown?.let(chat::confirm) }, enabled = chat.canConfirm) { Text("この送信先で続ける") }
                     }
+                    chat.data != null && chat.data?.target == null -> Text(MissingTarget, notice, color = MaterialTheme.colorScheme.error)
                     error != null -> Text(error.text, notice, color = MaterialTheme.colorScheme.error)
                 }
                 if (error == ApiError.UNAUTHORIZED) OrcaTextButton(onClick = settings) { Text("設定を開く") }
@@ -378,7 +431,7 @@ internal fun GroupScreen(api: OrcaApi, groupId: String, name: String, back: () -
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    DraftField(chat.draft, chat::edit, "$name に送る", Modifier.weight(1f), readOnly = chat.sending)
+                    DraftField(chat.draft, chat::edit, "$title に送る", Modifier.weight(1f), readOnly = chat.sending)
                     OrcaButton(onClick = chat::send, enabled = chat.canSend) {
                         if (chat.sending) CircularProgressIndicator(
                             Modifier.size(20.dp).semantics { stateDescription = "送信中" }, strokeWidth = 2.dp,
@@ -386,6 +439,20 @@ internal fun GroupScreen(api: OrcaApi, groupId: String, name: String, back: () -
                     }
                 }
             }
+        }
+    }
+}
+
+private const val MissingTarget = "送信先の情報を読み取れないため送れません。更新してください。"
+
+/** What a confirmation approves: the group's name, everyone in it and who replies, exactly as the server put them. */
+@Composable
+private fun GroupTargetSummary(target: GroupTarget, title: String) {
+    SelectionContainer {
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(title, style = MaterialTheme.typography.titleSmall)
+            Text("参加者：" + target.members.joinToString("、") { it.name }, style = MaterialTheme.typography.bodyMedium)
+            Text("返信：" + target.replyTo, style = MaterialTheme.typography.bodyMedium)
         }
     }
 }

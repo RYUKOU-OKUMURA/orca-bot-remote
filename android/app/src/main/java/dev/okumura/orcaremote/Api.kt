@@ -70,6 +70,8 @@ data class Sidebar(
     val groupsAvailable: Boolean = false,
     /** Desktop order of bots and groups outside every folder; absent on servers that predate mixed folders. */
     val looseItems: List<SidebarItem>? = null,
+    /** The owner's own order of folders and loose items; absent when the desktop's order could not be read. */
+    val topLevel: List<SidebarItem>? = null,
 )
 
 @Serializable
@@ -80,7 +82,7 @@ data class SidebarFolder(
     val items: List<SidebarItem>? = null,
 )
 
-/** [kind] is "bot" or "group"; others are skipped. */
+/** [kind] is "bot" or "group", or "folder" in [Sidebar.topLevel]; others are skipped. */
 @Serializable
 data class SidebarItem(val kind: String, val id: String)
 
@@ -89,7 +91,22 @@ data class GroupRef(val id: String, val name: String)
 
 /** The group's latest page only; [hasEarlier] says older messages exist but are not served. [revision] is the member set the page was read for. */
 @Serializable
-data class GroupMessages(val revision: Long, val messages: List<GroupMessage>, val hasEarlier: Boolean = false)
+data class GroupMessages(
+    val revision: Long, val messages: List<GroupMessage>, val hasEarlier: Boolean = false,
+    /** Who a message goes to at [revision]; null when the server sent none or an unusable one, which blocks sending. */
+    val target: GroupTarget? = null,
+)
+
+/** [replyTo] is the server's exact wording of who answers. */
+@Serializable
+data class GroupTarget(val name: String, val members: List<GroupMember>, val replyTo: String)
+
+@Serializable
+data class GroupMember(val id: String, val name: String)
+
+// A blank name is shown as the list's name; without members or a replier there is nothing to approve.
+internal fun GroupTarget.usable() = replyTo.isNotBlank() && members.isNotEmpty() &&
+    members.all { it.id.isNotBlank() && it.name.isNotBlank() }
 
 /** One send: its id, text and target revision never change, so a confirmed retry is the same operation. */
 @Serializable
@@ -387,6 +404,7 @@ internal enum class ApiError(val text: String) {
     WRITE_UNAVAILABLE("Mac mini の書き込み設定が済んでいません。"),
     UNKNOWN_RESULT("送れたか確認できませんでした。会話を更新して確かめてください。"),
     TASKS("タスクリストを読み書きできませんでした"),
+    NOT_SAVED("送信の記録を端末に保存できなかったため、送っていません。もう一度お試しください。"),
 }
 
 internal class ApiFailure(val error: ApiError) : Exception()
@@ -505,8 +523,16 @@ internal class OrcaApi(
         val page = get<JsonObject>("groups", groupId, "messages", commands = true)
         val revision = (page["revision"] as? JsonPrimitive)?.takeUnless { it.isString }?.longOrNull
         if (revision == null || revision < 1) throw ApiFailure(ApiError.RESPONSE)
+        // An unusable target only blocks sending; the history itself stays readable.
+        val target = try {
+            page["target"]?.let { apiJson.decodeFromJsonElement<GroupTarget>(it) }?.takeIf { it.usable() }
+        } catch (_: SerializationException) {
+            null
+        } catch (_: IllegalArgumentException) {
+            null
+        }
         return try {
-            apiJson.decodeFromJsonElement<GroupMessages>(page)
+            apiJson.decodeFromJsonElement<GroupMessages>(JsonObject(page - "target")).copy(target = target)
         } catch (_: SerializationException) {
             throw ApiFailure(ApiError.RESPONSE)
         } catch (_: IllegalArgumentException) {
