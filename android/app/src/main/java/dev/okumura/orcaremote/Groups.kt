@@ -362,8 +362,11 @@ internal fun GroupScreen(api: OrcaApi, groupId: String, name: String, back: () -
                         }
                     }
                     chat.needsConfirm -> {
-                        Text("送信先のグループが変わりました。最新の会話を確認してから送ってください。", notice,
-                            color = MaterialTheme.colorScheme.error)
+                        // The server answers 409 alike for a changed group and for a refused @mention or replier;
+                        // only a changed revision tells them apart, so an unchanged one points at the text.
+                        Text(if (chat.data?.revision != chat.target) "送信先のグループが変わりました。最新の会話を確認してから送ってください。"
+                            else "送れませんでした。@での宛先指定や返信の担当を見直すか、最新の会話を確認してください。",
+                            notice, color = MaterialTheme.colorScheme.error)
                         OrcaTextButton(onClick = chat::confirm, enabled = chat.canConfirm) { Text("この送信先で続ける") }
                     }
                     error != null -> Text(error.text, notice, color = MaterialTheme.colorScheme.error)
