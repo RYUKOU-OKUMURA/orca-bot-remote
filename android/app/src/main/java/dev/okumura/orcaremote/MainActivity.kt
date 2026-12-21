@@ -173,6 +173,7 @@ internal fun SharedPreferences.savedConnection(): Connection? =
 @Serializable private data class ChatsRoute(val bot: String, val shareId: String = "", val pick: Boolean = false)
 @Serializable private data class NewChatRoute(val bot: String, val shareId: String = "", val pick: Boolean = false)
 @Serializable private data class ConversationRoute(val bot: String, val chatId: String, val title: String)
+@Serializable private data class GroupRoute(val id: String, val name: String)
 @Serializable private object ItemsRoute
 @Serializable private data class ItemRoute(val bot: String, val number: Long)
 @Serializable private object ShareRoute
@@ -303,7 +304,7 @@ private fun RemoteApp(
                     { nav.navigate(SummaryRoute) },
                     { nav.navigate(TasksRoute) },
                     openConversation,
-                )
+                ) { nav.navigate(GroupRoute(it.id, it.name)) { launchSingleTop = true } }
             }
         }
         composable<QuickMemoRoute> { entry ->
@@ -360,6 +361,10 @@ private fun RemoteApp(
                 { itemBot, number -> nav.navigate(ItemRoute(itemBot, number)) },
                 { nav.navigate(ItemsRoute) },
             )
+        }
+        composable<GroupRoute> { entry ->
+            val (id, name) = entry.toRoute<GroupRoute>()
+            if (api != null) GroupScreen(api, id, name, back, openSettings)
         }
         composable<ItemsRoute> { entry ->
             val answered by entry.savedStateHandle.getStateFlow(Answered, false).collectAsState()

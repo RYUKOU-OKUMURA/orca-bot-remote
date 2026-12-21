@@ -320,8 +320,13 @@ internal fun HomeScreen(
     openSummary: () -> Unit,
     openTasks: () -> Unit,
     openChat: (String, String, String) -> Unit,
+    openGroup: (GroupRef) -> Unit,
 ) {
     val context = LocalContext.current.applicationContext
+    // Optional: an old server or a failed read leaves the plain bot list, and a failed refresh keeps the last order.
+    val sidebar = screenModel("sidebar") { api.sidebar() }
+    var closedFolders by rememberSaveable { mutableStateOf(emptyList<String>()) }
+    var groupsOpen by rememberSaveable { mutableStateOf(true) }
     val bots = liveScreenModel(api, ScreenUpdates.BOTS, "bots") {
         val publish = QuickMemoWidgetProvider.startCountRead(context, api.connection)
         api.bots().bots.also { list ->
@@ -339,6 +344,7 @@ internal fun HomeScreen(
     val refresh = {
         SecretaryBoardWidgetProvider.requestRefresh(context)
         bots.refresh()
+        sidebar.refresh()
         summary.refresh()
         openTaskCount.refresh()
         inlineChats?.refresh()
@@ -391,45 +397,61 @@ internal fun HomeScreen(
                 ) {
                     val botList = bots.data
                     if (botList?.isEmpty() == true) item { Text("Bot が見つかりません", Modifier.padding(OrcaInset)) }
-                    botList.orEmpty().forEach { bot ->
-                        val expanded = expandedBot == bot.name
-                        val chats = if (expanded) meta.split(bot.name, inlineChats?.data?.chats.orEmpty()) else null
-                        item(key = "bot/${bot.id}") {
-                            BotRow(
-                                bot, unread = meta.unread(bot),
-                                expanded = expanded,
-                                open = { openBot(bot.name) },
-                                toggle = { expandedBot = if (expanded) null else bot.name },
-                            )
-                            if (expanded && inlineChats != null) {
-                                when {
-                                    inlineChats.error == ApiError.UNAUTHORIZED -> OrcaTextButton(
-                                        onClick = settings,
-                                        modifier = Modifier.padding(start = 48.dp),
-                                    ) { Text("設定を開く") }
-                                    inlineChats.error != null -> OrcaTextButton(
-                                        onClick = { openBot(bot.name) },
-                                        modifier = Modifier.padding(start = 48.dp),
-                                    ) { Text("チャット一覧を開く") }
-                                    inlineChats.data == null -> LinearProgressIndicator(
-                                        Modifier.fillMaxWidth().padding(horizontal = 48.dp, vertical = 8.dp),
-                                    )
-                                    chats != null && chats.open.isEmpty() && chats.history.isEmpty() -> Text(
-                                        "チャットはまだありません",
-                                        Modifier.padding(start = 56.dp, top = 8.dp, bottom = 8.dp),
-                                        style = MaterialTheme.typography.bodyMedium,
-                                    )
+                    folderSections(botList.orEmpty(), sidebar.data).forEach { section ->
+                        val folder = section.folder
+                        if (folder != null) item(key = "folder/${folder.id}") {
+                            val open = folder.id !in closedFolders
+                            FoldHeader(folder.name, section.bots.size, open) {
+                                closedFolders = if (open) closedFolders + folder.id else closedFolders - folder.id
+                            }
+                        }
+                        if (folder == null || folder.id !in closedFolders) section.bots.forEach { bot ->
+                            val expanded = expandedBot == bot.name
+                            val chats = if (expanded) meta.split(bot.name, inlineChats?.data?.chats.orEmpty()) else null
+                            item(key = "bot/${bot.id}") {
+                                BotRow(
+                                    bot, unread = meta.unread(bot),
+                                    expanded = expanded,
+                                    open = { openBot(bot.name) },
+                                    toggle = { expandedBot = if (expanded) null else bot.name },
+                                )
+                                if (expanded && inlineChats != null) {
+                                    when {
+                                        inlineChats.error == ApiError.UNAUTHORIZED -> OrcaTextButton(
+                                            onClick = settings,
+                                            modifier = Modifier.padding(start = 48.dp),
+                                        ) { Text("設定を開く") }
+                                        inlineChats.error != null -> OrcaTextButton(
+                                            onClick = { openBot(bot.name) },
+                                            modifier = Modifier.padding(start = 48.dp),
+                                        ) { Text("チャット一覧を開く") }
+                                        inlineChats.data == null -> LinearProgressIndicator(
+                                            Modifier.fillMaxWidth().padding(horizontal = 48.dp, vertical = 8.dp),
+                                        )
+                                        chats != null && chats.open.isEmpty() && chats.history.isEmpty() -> Text(
+                                            "チャットはまだありません",
+                                            Modifier.padding(start = 56.dp, top = 8.dp, bottom = 8.dp),
+                                            style = MaterialTheme.typography.bodyMedium,
+                                        )
+                                    }
+                                }
+                            }
+                            if (chats != null && inlineChats?.error == null) {
+                                chatGroups(chats, inlineHistory, { inlineHistory = !inlineHistory }, "chat/${bot.id}/",
+                                    Modifier.padding(start = 40.dp)) { chat ->
+                                    ChatRow(chat, bot.name, meta, Modifier.padding(start = 40.dp), showPreview = false,
+                                        archive = { archive(bot.name, listOf(chat), false) }) {
+                                        openChat(bot.name, chat.id, chat.displayTitle)
+                                    }
                                 }
                             }
                         }
-                        if (chats != null && inlineChats?.error == null) {
-                            chatGroups(chats, inlineHistory, { inlineHistory = !inlineHistory }, "chat/${bot.id}/",
-                                Modifier.padding(start = 40.dp)) { chat ->
-                                ChatRow(chat, bot.name, meta, Modifier.padding(start = 40.dp), showPreview = false,
-                                    archive = { archive(bot.name, listOf(chat), false) }) {
-                                    openChat(bot.name, chat.id, chat.displayTitle)
-                                }
-                            }
+                    }
+                    val groups = visibleGroups(sidebar.data)
+                    if (botList != null && groups.isNotEmpty()) {
+                        item(key = "groups") { FoldHeader("グループ", groups.size, groupsOpen) { groupsOpen = !groupsOpen } }
+                        if (groupsOpen) items(groups, key = { "group/${it.id}" }) { group ->
+                            ListRow(title = group.name, onClick = { openGroup(group) }, leading = { OrcaIcon(R.drawable.ic_chat) })
                         }
                     }
                     item {
@@ -833,7 +855,7 @@ internal fun ConversationScreen(
 }
 
 @Composable
-private fun PendingBubble(message: PendingMessage, state: PendingState, reason: String?) {
+internal fun PendingBubble(message: PendingMessage, state: PendingState, reason: String?) {
     val status = when (state) {
         PendingState.SENDING -> "送信中…"
         PendingState.UNCERTAIN -> "送れたか確認できません"
@@ -879,7 +901,7 @@ private fun conversationSendError(error: ApiError) = when (error) {
 }
 
 @Composable
-private fun MessageBubble(
+internal fun MessageBubble(
     presentation: MessagePresentation,
     status: String? = null,
     images: (@Composable () -> Unit)? = null,
