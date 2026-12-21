@@ -5,7 +5,8 @@ import { type Call, OrcaWriteError, readDevice, withOrcaDevice } from './orca-wr
 
 type Folder = { id: string; name: string; folded?: boolean; keys: string[] };
 type Placement = { id: string; hostId: string; sidebarOrder?: number; createdAt?: number };
-type Group = Placement & { name: string; revision: number; remoteMembers?: unknown[]; members: { botId: string }[] };
+type ReplyMode = { kind: 'bot'; botId: string } | { kind: 'all' | 'mentions' };
+type Group = Placement & { replyMode: ReplyMode; name: string; revision: number; remoteMembers?: unknown[]; members: { botId: string }[] };
 type Turn = { operationId: string; botId: string; botName: string; reply?: string | null; answer?: string; error?: unknown; revoked?: boolean };
 type Reply = { order: { after: number; reply: number; tie?: number }; turn: Turn };
 type Position = { anchor: number; id: number };
@@ -93,12 +94,27 @@ function turnText(turn: Turn) {
   return reply + '\n\n' + answer;
 }
 
-export async function conversation(call: Call, visible: Set<string>, groupId: string, post?: ReturnType<typeof groupPost>) {
+function targetFor(group: Group, names: Map<string, string>) {
+  const members = group.members.map(({ botId: id }) => {
+    const name = names.get(id);
+    if (!name?.trim()) throw new OrcaWriteError('not_found');
+    return { id, name };
+  });
+  const mode = group.replyMode;
+  const replyTo = mode?.kind === 'all' ? '全員' : mode?.kind === 'mentions' ? 'メンションされたBotのみ'
+    : mode?.kind === 'bot' ? members.find(m => m.id === mode.botId)?.name : undefined;
+  if (!replyTo) throw new OrcaWriteError('conflict');
+  return { name: group.name, members, replyTo };
+}
+
+export async function conversation(call: Call, names: Map<string, string>, groupId: string, post?: ReturnType<typeof groupPost>) {
+  const visible = new Set(names.keys());
   const group = (await groupsFor(call, visible)).find(g => g.id === groupId);
   if (!group) throw new OrcaWriteError('not_found');
   if (post) {
     const { text, revision, messageId } = post;
     if (revision !== group.revision) throw new OrcaWriteError('conflict');
+    targetFor(group, names);
     const result = await call<{ message: Message }>('bots.groups.send',
       { groupId, revision, messageId, text }, true);
     if (result?.message?.id !== messageId || result.message.groupId !== groupId) throw new OrcaWriteError('unknown_result');
@@ -107,6 +123,7 @@ export async function conversation(call: Call, visible: Set<string>, groupId: st
   const data = await call<{ group: Group; messages: Message[]; hasEarlier: boolean; replyCursor: number }>(
     'bots.groups.read', { groupId, includeReplies: true });
   if (data.group.id !== groupId || !exposed(data.group, visible)) throw new OrcaWriteError('not_found');
+  const target = targetFor(data.group, names);
   const replies = await orderedReplies(call, data.group, visible, data.messages, data.replyCursor);
   const posted = new Set(replies.map(r => r.turn.operationId));
   const inline = new Map(data.messages.flatMap(m => m.turns.map(turn => [turn.operationId, turn] as const)));
@@ -135,7 +152,7 @@ export async function conversation(call: Call, visible: Set<string>, groupId: st
     while (cursor < replies.length && replies[cursor].order.after === m.sequence) append(replies[cursor++].turn);
     return rows;
   });
-  return { revision: data.group.revision, messages, hasEarlier: data.hasEarlier };
+  return { revision: data.group.revision, target, messages, hasEarlier: data.hasEarlier };
 }
 
 // Posted replies may belong to a message outside this page. Fetch their anchors against
