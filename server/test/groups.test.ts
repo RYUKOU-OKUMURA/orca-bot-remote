@@ -1,3 +1,7 @@
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { conversation, foldersFor, groupsFor, readFolders } from '../src/groups.ts';
@@ -59,4 +63,18 @@ test('テキスト検証、revision と mutates の伝達、不明時の再送�
     assert.equal(sends, i);
   }
   assert.deepEqual(await conversation(call, visible, id, 'test'), { ok: true });
+});
+
+test('正常なuiのフォルダ未設定だけ空として扱い、不正なJSONや構造、欠落行は拒否する', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'sidebar-'));
+  t.after(() => rmSync(dir, { recursive: true }));
+  const sql = (query: string) => execFileSync('/usr/bin/sqlite3', [join(dir, 'profile-state.db'), query]);
+  sql('create table profile_state_documents(domain text, payload text)');
+  await assert.rejects(readFolders(visible, dir));
+  sql("insert into profile_state_documents values ('ui','{}')");
+  assert.deepEqual(await readFolders(visible, dir), []);
+  for (const payload of ['{', 'null', '[]', '{"botSidebarFolders":{}}', '{"botSidebarFolders":{"folders":"[]"}}']) {
+    sql(`update profile_state_documents set payload='${payload}'`);
+    await assert.rejects(readFolders(visible, dir));
+  }
 });

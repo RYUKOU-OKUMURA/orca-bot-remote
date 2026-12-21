@@ -33,7 +33,10 @@ export function foldersFor(folders: Folder[], visible: Set<string>) {
 export async function readFolders(visible: Set<string>, dir = profileDir) {
   const { stdout } = await promisify(execFile)('/usr/bin/sqlite3', [
     '-readonly', `file:${join(dir, 'profile-state.db')}?mode=ro`,
-    "select json_extract(payload, '$.botSidebarFolders.folders') from profile_state_documents where domain='ui'"
+    `select case
+       when json_type(payload) = 'object' and json_type(payload, '$.botSidebarFolders') is null then '[]'
+       when json_type(payload, '$.botSidebarFolders.folders') = 'array' then json_extract(payload, '$.botSidebarFolders.folders')
+     end from profile_state_documents where domain='ui'`
   ], { timeout: 2000, env: { HOME: homedir() } });
   return foldersFor(JSON.parse(stdout), visible);
 }
