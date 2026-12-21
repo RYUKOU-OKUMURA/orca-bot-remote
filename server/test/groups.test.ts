@@ -127,7 +127,7 @@ test('遅延返信は範囲をページ送りし、親と重複せずアンカ�
     return { group, replies: [{ order: { after: 7, reply: 1 }, turn: { ...turn, operationId: 'early', reply: 'early' } }] };
   }) as Call;
   const result = await conversation(call, async () => names, id);
-  assert.ok('messages' in result);
+  assert.ok(Array.isArray(result.messages));
   assert.deepEqual(result.messages.map(row => row.text), ['one', 'two', 'early', 'late']);
   assert.equal(page, 2);
 });
@@ -202,7 +202,7 @@ test('answerを重複なく補完し、非公開の発言や返信と内部エ�
     return { group, messages, replyCursor: 1, hasEarlier: false };
   }) as Call;
   const result = await conversation(call, async () => names, id);
-  assert.ok('messages' in result);
+  assert.ok(Array.isArray(result.messages));
   assert.deepEqual(result.messages.map(row => row.text), ['q', 'answer', 'summary: done', 'intro\n\nbody', 'visible', 'late\n\nextra']);
   assert.doesNotMatch(JSON.stringify(result), /private|removed|internal/);
 });
