@@ -140,7 +140,7 @@ export function messageParams(sessionId: string, text: string, fence: number, ex
   return { envelope: mutationEnvelope('agentSession.send', sessionId, fence, { body }), body };
 }
 
-type Call = <T>(method: string, params?: object, mutates?: boolean) => Promise<T>;
+export type Call = <T>(method: string, params?: object, mutates?: boolean) => Promise<T>;
 
 export async function withOrcaDevice<T>(
   device: Device, signal: AbortSignal, run: (call: Call) => Promise<T>
