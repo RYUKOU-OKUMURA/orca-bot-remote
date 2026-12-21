@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { DEFAULT_ORCA_BIN, readConfig } from '../src/config.ts';
+import { readFolders, groupsFor, conversation } from '../src/groups.ts';
 import { createOrca } from '../src/orca.ts';
 import { readAgentChoices, readDevice, readTabSessionIds, withOrcaDevice } from '../src/orca-write.ts';
 
@@ -48,11 +49,13 @@ await check('本番設定（LaunchAgent・トークン）', () => {
 
 const signal = AbortSignal.timeout(60_000);
 const orca = createOrca(orcaBin, undefined, signal, performance.now() + 60_000);
+let visible: Set<string> | undefined;
 const worktree = await check('CLI（bot list / bot chats / bot item list / worktree ps）', async () => {
   const bots = await orca.listBots(false);
   if (!Array.isArray(bots) || !bots.length ||
       !bots.every(bot => typeof bot?.id === 'string' && bot.id && typeof bot.name === 'string' && bot.name &&
         typeof bot.paused === 'boolean')) throw new Error();
+  visible = new Set(bots.map(bot => bot.id));
   const bot = bots[0]!;
   const chats = await orca.listChats(bot);
   const { items } = await orca.readItemPage(bot);
@@ -81,4 +84,15 @@ await check('利用枠（account list・プロファイル設定）', async () =
   if (!quota.providers.length) throw new Error();
 });
 
-console.log('対象外 SKIP  bot item show / bots.session.start / bots.items.owner.comment / orchestration.partyLocation');
+if (visible) {
+  const ids = visible;
+  await check('フォルダ（読取）', () => readFolders(ids));
+  await check('グループ（一覧・履歴）', () =>
+    withOrcaDevice(readDevice(), AbortSignal.any([signal, AbortSignal.timeout(5000)]), async call => {
+      const groups = await groupsFor(call, ids);
+      if (groups.length) await conversation(call, ids, groups[0]!.id);
+      else console.log('グループ履歴 SKIP（対象なし）');
+    }));
+} else console.log('フォルダ・グループ SKIP（ボット一覧取得失敗）');
+
+console.log('対象外 SKIP  bots.groups.send / bot item show / bots.session.start / bots.items.owner.comment / orchestration.partyLocation');
