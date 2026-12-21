@@ -6,7 +6,7 @@ import { type Call, OrcaWriteError, readDevice, withOrcaDevice } from './orca-wr
 type Folder = { id: string; name: string; folded?: boolean; keys: string[] };
 type Placement = { id: string; hostId: string; sidebarOrder?: number; createdAt?: number };
 type Group = Placement & { name: string; revision: number; remoteMembers?: unknown[]; members: { botId: string }[] };
-type Turn = { operationId: string; botId: string; botName: string; reply?: string | null; revoked?: boolean };
+type Turn = { operationId: string; botId: string; botName: string; reply?: string | null; answer?: string; error?: unknown; revoked?: boolean };
 type Reply = { order: { after: number; reply: number; tie?: number }; turn: Turn };
 type Position = { anchor: number; id: number };
 type Message = {
@@ -80,6 +80,19 @@ export function groupPost(body: Record<string, unknown>) {
   return { text, revision, messageId };
 }
 
+// Desktop appends a separate answer only when the reply does not contain it
+// as a complete phrase. Never serialize the provider error or private turns.
+function turnText(turn: Turn) {
+  const clean = (value: unknown) => typeof value === 'string' && !/^[\s*_`]*NO_REPLY[\s*_`]*$/u.test(value) ? value.trim() : '';
+  const reply = clean(turn.reply), answer = clean(turn.answer);
+  if (!answer || !reply) return reply || answer;
+  const word = /[\p{L}\p{N}]/u;
+  for (let i = reply.indexOf(answer); i !== -1; i = reply.indexOf(answer, i + 1)) {
+    if (!word.test(reply[i - 1] ?? '') && !word.test(reply[i + answer.length] ?? '')) return reply;
+  }
+  return reply + '\n\n' + answer;
+}
+
 export async function conversation(call: Call, visible: Set<string>, groupId: string, post?: ReturnType<typeof groupPost>) {
   const group = (await groupsFor(call, visible)).find(g => g.id === groupId);
   if (!group) throw new OrcaWriteError('not_found');
@@ -96,18 +109,27 @@ export async function conversation(call: Call, visible: Set<string>, groupId: st
   if (data.group.id !== groupId || !exposed(data.group, visible)) throw new OrcaWriteError('not_found');
   const replies = await orderedReplies(call, data.group, visible, data.messages, data.replyCursor);
   const posted = new Set(replies.map(r => r.turn.operationId));
+  const inline = new Map(data.messages.flatMap(m => m.turns.map(turn => [turn.operationId, turn] as const)));
+  const publicAuthor = (m: Message) => m.author.kind === 'owner' ||
+    (m.author.kind === 'bot' && visible.has(m.author.id!) && typeof m.author.name === 'string');
+  const hidden = new Set(data.messages.flatMap(m => m.turns.filter(t =>
+    !publicAuthor(m) || t.revoked || t.error != null || !visible.has(t.botId)).map(t => t.operationId)));
   let cursor = 0;
   const messages = data.messages.flatMap(m => {
     if (m.groupId !== groupId || m.threadId || typeof m.text !== 'string' || typeof m.id !== 'string' ||
         !Number.isFinite(m.createdAt)) throw new Error();
     const owner = m.author.kind === 'owner';
-    if (!owner && (m.author.kind !== 'bot' || !visible.has(m.author.id!) || typeof m.author.name !== 'string')) throw new Error();
-    const rows = [{ id: m.id, role: m.author.kind, author: owner ? 'あなた' : m.author.name!, text: m.text, createdAt: m.createdAt }];
+    const rows = publicAuthor(m)
+      ? [{ id: m.id, role: m.author.kind, author: owner ? 'あなた' : m.author.name!, text: m.text, createdAt: m.createdAt }]
+      : [];
     function append(turn: Turn) {
-      if (!turn.reply || turn.revoked) return;
-      if (!visible.has(turn.botId) || typeof turn.botName !== 'string' || typeof turn.reply !== 'string' ||
-          typeof turn.operationId !== 'string') throw new Error();
-      rows.push({ id: 'reply/' + turn.operationId, role: 'bot', author: turn.botName, text: turn.reply, createdAt: m.createdAt });
+      if (turn.revoked || turn.error != null || !visible.has(turn.botId) || hidden.has(turn.operationId) ||
+          typeof turn.botName !== 'string' || typeof turn.operationId !== 'string') return;
+      const original = inline.get(turn.operationId);
+      const text = original && original.botId === turn.botId
+        ? turnText({ ...turn, reply: turn.reply ?? original.reply, answer: turn.answer ?? original.answer })
+        : turnText(turn);
+      if (text) rows.push({ id: 'reply/' + turn.operationId, role: 'bot', author: turn.botName, text, createdAt: m.createdAt });
     }
     for (const turn of m.turns) if (!posted.has(turn.operationId)) append(turn);
     while (cursor < replies.length && replies[cursor].order.after === m.sequence) append(replies[cursor++].turn);

@@ -172,3 +172,34 @@ test('フォルダ内は保存キー順、未所属はBotとグループを混�
   assert.deepEqual(layout([{ id: 'f', name: 'F', keys: ['local/' + id] }], visible, groups, bots).folders,
     [{ id: 'f', name: 'F', folded: false, botIds: [], items: [item] }]);
 });
+
+test('answerを重複なく補完し、非公開の発言や返信と内部エラーを除いて履歴を保つ', async () => {
+  const turn = { botId: 'a', botName: 'A' };
+  const base = { groupId: id, createdAt: 1 };
+  const messages = [
+    { ...base, id: '1', sequence: 1, author: { kind: 'bot', id: 'deleted', name: 'removed' },
+      text: 'private', turns: [{ ...turn, operationId: 'hidden', answer: 'private' }] },
+    { ...base, id: '2', sequence: 2, author: { kind: 'owner' }, text: 'q', turns: [
+      { ...turn, operationId: '1', answer: 'answer' },
+      { ...turn, operationId: '2', reply: 'summary: done', answer: 'done' },
+      { ...turn, operationId: '3', reply: 'intro', answer: 'body' },
+      { ...turn, operationId: '4', botId: 'deleted', answer: 'private' },
+      { ...turn, operationId: '5', error: 'internal', reply: 'private' },
+      { ...turn, operationId: '6', revoked: true, reply: 'private' },
+      { ...turn, operationId: '7', reply: 'NO_REPLY', answer: 'visible' },
+      { ...turn, operationId: '8', answer: 'extra' }
+    ] }
+  ];
+  const call = (async (method: string, params: any) => {
+    if (method === 'bots.groups.list') return { groups: [group] };
+    if (params.replyRange) return { group, replies: [
+      { order: { after: 2, reply: 1 }, turn: { ...turn, operationId: 'hidden', answer: 'private' } },
+      { order: { after: 2, reply: 2 }, turn: { ...turn, operationId: '8', reply: 'late' } }
+    ] };
+    return { group, messages, replyCursor: 1, hasEarlier: false };
+  }) as Call;
+  const result = await conversation(call, visible, id);
+  assert.ok('messages' in result);
+  assert.deepEqual(result.messages.map(row => row.text), ['q', 'answer', 'summary: done', 'intro\n\nbody', 'visible', 'late\n\nextra']);
+  assert.doesNotMatch(JSON.stringify(result), /private|removed|internal/);
+});
