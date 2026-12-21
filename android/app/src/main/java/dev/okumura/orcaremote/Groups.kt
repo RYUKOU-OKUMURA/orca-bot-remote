@@ -1,5 +1,6 @@
 package dev.okumura.orcaremote
 
+import android.content.Context
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -14,19 +15,37 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.SavedStateHandle
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import java.util.UUID
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 
 internal data class BotSection(val folder: SidebarFolder?, val bots: List<Bot>)
 
@@ -51,63 +70,233 @@ internal fun folderSections(bots: List<Bot>, sidebar: Sidebar?): List<BotSection
 internal fun visibleGroups(sidebar: Sidebar?): List<GroupRef> =
     if (sidebar?.groupsAvailable == true) sidebar.groups.distinctBy { it.id } else emptyList()
 
+/**
+ * One group's screen state. The draft is addressed to [target], the revision the owner last saw or confirmed;
+ * later reads never move it. A send that may have arrived is kept outside the screen (see [loadOperation]) under
+ * one id, so reopening the group still shows it and only an explicit retry sends the very same operation again.
+ */
+internal class GroupChat(
+    private val connection: String,
+    private val groupId: String,
+    private val savedState: SavedStateHandle,
+    private val loadOperation: () -> String?,
+    private val saveOperation: (String?) -> Unit,
+    private val fetch: suspend () -> GroupMessages,
+    private val post: suspend (GroupOperation) -> Unit,
+    private val newId: () -> String = { UUID.randomUUID().toString() },
+) : ViewModel() {
+    private val loadMutex = Mutex()
+    var data by mutableStateOf<GroupMessages?>(null)
+        private set
+    var loading by mutableStateOf(false)
+        private set
+    var loadError by mutableStateOf<ApiError?>(null)
+        private set
+
+    var draft by mutableStateOf(savedState.get<String>("draft").orEmpty())
+        private set
+    var target by mutableStateOf(savedState.get<Long>("target"))
+        private set
+    /** A send was refused as stale: a read that starts after it, then the owner's confirmation, must come first. */
+    var conflicted by mutableStateOf(savedState.get<Boolean>("conflicted") == true)
+        private set
+    private var refreshedAfterConflict by mutableStateOf(false)
+    private var loadsStarted = 0L
+    private var conflictMark = 0L
+
+    var operation by mutableStateOf(
+        loadOperation()?.let { runCatching { apiJson.decodeFromString<GroupOperation>(it) }.getOrNull() }
+            ?.takeIf { it.connection == connection && it.groupId == groupId }
+    )
+        private set
+    var sending by mutableStateOf(false)
+        private set
+    var sendError by mutableStateOf<ApiError?>(null)
+        private set
+
+    val needsConfirm: Boolean get() = data.let { it != null && (it.revision != target || conflicted) }
+    val canConfirm: Boolean get() = needsConfirm && !loading && (!conflicted || refreshedAfterConflict)
+    val canSend: Boolean
+        get() = data != null && target != null && !needsConfirm && operation == null && !sending && draft.isNotBlank()
+
+    fun edit(text: String) {
+        draft = text
+        savedState["draft"] = text
+    }
+
+    fun refresh() {
+        viewModelScope.launch { load() }
+    }
+
+    suspend fun load(afterCurrent: Boolean = false) {
+        if (afterCurrent) loadMutex.lock() else if (!loadMutex.tryLock()) return
+        loading = true
+        try {
+            val started = ++loadsStarted
+            val page = fetch()
+            data = page
+            loadError = null
+            if (target == null) setTarget(page.revision)
+            if (conflicted && started > conflictMark) refreshedAfterConflict = true
+            // The owner's own message id is the operation id: once it is in the history, it arrived.
+            operation?.let { op -> if (!sending && page.messages.any { it.id == op.messageId }) settle(op) }
+        } catch (failure: ApiFailure) {
+            loadError = failure.error
+            // A page that breaks the contract (such as a missing revision) leaves nothing safe to address.
+            if (failure.error == ApiError.RESPONSE) data = null
+        } finally {
+            loading = false
+            loadMutex.unlock()
+        }
+    }
+
+    fun confirm() {
+        if (!canConfirm) return
+        setTarget(data!!.revision)
+        conflicted = false
+        savedState["conflicted"] = false
+        sendError = null
+    }
+
+    fun send() {
+        if (!canSend) return
+        if (!validGroupText(draft)) {
+            sendError = ApiError.BAD_REQUEST
+            return
+        }
+        val op = GroupOperation(connection, groupId, newId(), draft, target!!)
+        // Stored before the request leaves, so even a killed app knows the send may have arrived.
+        keep(op)
+        attempt(op, fresh = true)
+    }
+
+    /** The owner confirmed: the same id, text and revision go again; the server refuses a duplicate id. */
+    fun retry() {
+        val op = operation ?: return
+        if (!sending) attempt(op, fresh = false)
+    }
+
+    fun markAsSent() {
+        operation?.let { if (!sending) settle(it) }
+    }
+
+    private fun attempt(op: GroupOperation, fresh: Boolean) {
+        sending = true
+        sendError = null
+        viewModelScope.launch {
+            try {
+                post(op)
+                settle(op)
+                load(afterCurrent = true)
+            } catch (failure: ApiFailure) {
+                sendError = failure.error
+                // Only a first attempt that the server refused is known not to have arrived; an earlier try still might.
+                if (fresh && failure.error != ApiError.UNKNOWN_RESULT) keep(null)
+                if (fresh && failure.error == ApiError.CONFLICT) {
+                    conflicted = true
+                    savedState["conflicted"] = true
+                    refreshedAfterConflict = false
+                    conflictMark = loadsStarted
+                    viewModelScope.launch { load(afterCurrent = true) }
+                }
+            } finally {
+                sending = false
+            }
+        }
+    }
+
+    private fun settle(op: GroupOperation) {
+        keep(null)
+        if (draft == op.text) edit("")
+        sendError = null
+    }
+
+    private fun keep(op: GroupOperation?) {
+        operation = op
+        saveOperation(op?.let { apiJson.encodeToString(it) })
+    }
+
+    private fun setTarget(revision: Long) {
+        target = revision
+        savedState["target"] = revision
+    }
+}
+
+private fun Context.groupOperations() = getSharedPreferences("groupOperations", Context.MODE_PRIVATE)
+
 /** One group's latest messages and a box that sends only to this group. */
 @Composable
 internal fun GroupScreen(api: OrcaApi, groupId: String, name: String, back: () -> Unit, settings: () -> Unit) {
-    val sender: SendModel<Unit> = viewModel(key = "group-send/$groupId") {
-        SendModel(createSavedStateHandle(), showPendingMessage = true) { text -> api.sendGroupMessage(groupId, text) }
-    }
-    val model: ScreenModel<GroupMessages> = viewModel(key = "group/$groupId") {
-        ScreenModel { sender.loadHistory { api.groupMessages(groupId) } }
+    val context = LocalContext.current.applicationContext
+    val chat: GroupChat = viewModel(key = "group/$groupId") {
+        val connection = api.connection.url.toString()
+        val key = "$connection $groupId"
+        val prefs = context.groupOperations()
+        GroupChat(
+            connection, groupId, createSavedStateHandle(),
+            loadOperation = { prefs.getString(key, null) },
+            saveOperation = { value -> prefs.edit().apply { if (value == null) remove(key) else putString(key, value) }.commit() },
+            fetch = { api.groupMessages(groupId) },
+            post = { api.sendGroupMessage(it) },
+        )
     }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    LaunchedEffect(model, lifecycle) { lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { model.load() } }
+    LaunchedEffect(chat, lifecycle) { lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { chat.load() } }
     val listState = rememberLazyListState()
-    val pending = sender.pendingMessage
-    val pendingStatus = pendingState(sender.sending, sender.error != null, sender.deliveryUncertain)
-    LaunchedEffect(pending, sender.sending) {
-        if (pending != null && sender.sending) listState.requestScrollToItem(0)
-    }
-    LaunchedEffect(sender.result) {
-        if (sender.result != null) {
-            sender.resultShown()
-            model.refresh(afterCurrent = true)
-            listState.requestScrollToItem(0)
-        }
+    val operation = chat.operation
+    LaunchedEffect(operation, chat.sending) { if (operation != null && chat.sending) listState.requestScrollToItem(0) }
+    var resend by remember { mutableStateOf(false) }
+    if (resend) ResendDialog({ resend = false }) {
+        resend = false
+        chat.retry()
     }
     // Leaving would cancel the request mid-flight and leave its delivery unknown.
-    BackHandler(sender.sending) {}
-    Page(name, back = { if (!sender.sending) back() }, action = { RefreshAction(model) }) { modifier ->
+    BackHandler(chat.sending) {}
+    Page(name, back = { if (!chat.sending) back() }, action = {
+        OrcaTextButton(onClick = { chat.refresh() }, enabled = !chat.loading) { Text("更新") }
+    }) { modifier ->
         Column(modifier.imePadding()) {
-            DataContent(Modifier.weight(1f).fillMaxWidth(), model, settings, keepDataOnError = true) { result ->
-                if (result.messages.isEmpty() && sender.sentMessages.isEmpty() && pending == null) {
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("メッセージはまだありません") }
-                } else LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    state = listState,
-                    reverseLayout = true,
-                    contentPadding = PaddingValues(horizontal = OrcaInset, vertical = OrcaGap),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    if (pending != null) item {
-                        PendingBubble(pending, pendingStatus, sender.error?.text.takeIf { pendingStatus == PendingState.FAILED })
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                val data = chat.data
+                val error = chat.loadError
+                when {
+                    data == null && error != null -> Column(
+                        Modifier.align(Alignment.Center).padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(16.dp),
+                    ) {
+                        Text(error.text, color = MaterialTheme.colorScheme.error)
+                        if (error == ApiError.UNAUTHORIZED) OrcaButton(onClick = settings) { Text("設定を開く") }
+                        else OrcaButton(onClick = { chat.refresh() }, enabled = !chat.loading) { Text("再試行") }
                     }
-                    items(sender.sentMessages.asReversed()) {
-                        PendingBubble(it, PendingState.SENT, if (model.error != null) "会話の更新に失敗" else null)
-                    }
-                    items(result.messages.asReversed()) { message ->
-                        val owner = message.role == "owner"
-                        MessageBubble(MessagePresentation(if (owner) MessageKind.OWNER else MessageKind.OTHER, message.author, message.text))
-                    }
-                    if (result.hasEarlier) item {
-                        Text(
-                            "これより前の発言は省略しています",
-                            Modifier.fillMaxWidth(),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                    data == null -> CircularProgressIndicator(Modifier.align(Alignment.Center))
+                    data.messages.isEmpty() && operation == null -> Text("メッセージはまだありません", Modifier.align(Alignment.Center))
+                    else -> LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        state = listState,
+                        reverseLayout = true,
+                        contentPadding = PaddingValues(horizontal = OrcaInset, vertical = OrcaGap),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        if (operation != null) item {
+                            PendingBubble(PendingMessage(operation.text, emptyList()),
+                                if (chat.sending) PendingState.SENDING else PendingState.UNCERTAIN, null)
+                        }
+                        items(data.messages.asReversed()) { message ->
+                            val owner = message.role == "owner"
+                            MessageBubble(MessagePresentation(if (owner) MessageKind.OWNER else MessageKind.OTHER, message.author, message.text))
+                        }
+                        if (data.hasEarlier) item {
+                            Text(
+                                "これより前の発言は省略しています",
+                                Modifier.fillMaxWidth(),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
                 }
+                if (chat.loading && data != null) LinearProgressIndicator(Modifier.fillMaxWidth())
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             Column(
@@ -115,14 +304,41 @@ internal fun GroupScreen(api: OrcaApi, groupId: String, name: String, back: () -
                     .padding(horizontal = OrcaInset, vertical = OrcaGap),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                if (model.data != null) Row(
+                val notice = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
+                val error = chat.sendError
+                when {
+                    operation != null && !chat.sending -> {
+                        Text(when (error) {
+                            null, ApiError.UNKNOWN_RESULT -> ApiError.UNKNOWN_RESULT.text
+                            ApiError.CONFLICT -> "同じ内容は送り直せませんでした。届いていないことを会話で確かめてから閉じてください。"
+                            else -> error.text
+                        }, notice, color = MaterialTheme.colorScheme.error)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OrcaTextButton(onClick = chat::markAsSent) { Text("送信済みとして閉じる") }
+                            OrcaTextButton(onClick = { resend = true }) { Text("同じ内容で再送") }
+                        }
+                    }
+                    chat.needsConfirm -> {
+                        Text("送信先のグループが変わりました。最新の会話を確認してから送ってください。", notice,
+                            color = MaterialTheme.colorScheme.error)
+                        OrcaTextButton(onClick = chat::confirm, enabled = chat.canConfirm) { Text("この送信先で続ける") }
+                    }
+                    error != null -> Text(error.text, notice, color = MaterialTheme.colorScheme.error)
+                }
+                if (error == ApiError.UNAUTHORIZED) OrcaTextButton(onClick = settings) { Text("設定を開く") }
+                if (chat.loadError != null && chat.data != null) Text(chat.loadError!!.text,
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                if (chat.data != null) Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    DraftField(sender, "$name に送る", Modifier.weight(1f))
-                    SendButton(sender)
+                    DraftField(chat.draft, chat::edit, "$name に送る", Modifier.weight(1f), readOnly = chat.sending)
+                    OrcaButton(onClick = chat::send, enabled = chat.canSend) {
+                        if (chat.sending) CircularProgressIndicator(
+                            Modifier.size(20.dp).semantics { stateDescription = "送信中" }, strokeWidth = 2.dp,
+                        ) else Text("送信")
+                    }
                 }
-                SendStatus(sender, settings, showError = pending == null || pendingStatus != PendingState.FAILED)
             }
         }
     }

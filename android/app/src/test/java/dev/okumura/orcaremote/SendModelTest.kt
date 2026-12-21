@@ -66,27 +66,6 @@ class SendModelTest {
     }
 
     @Test
-    fun groupSendWithUnknownResultIsNeverRepeatedUntilConfirmed() {
-        val sent = mutableListOf<String>()
-        val sender = SendModel(SavedStateHandle(mapOf("draft" to "全員へ")), showPendingMessage = true) { text: String ->
-            sent += text
-            throw ApiFailure(ApiError.UNKNOWN_RESULT)
-        }
-        sender.submit(sender.draft)
-        sender.submit(sender.draft)
-        main.scheduler.runCurrent()
-        sender.submit(sender.draft)
-        main.scheduler.runCurrent()
-        assertEquals(listOf("全員へ"), sent)
-        assertTrue(sender.deliveryUncertain)
-        assertEquals(PendingMessage("全員へ", emptyList()), sender.pendingMessage)
-        assertEquals("全員へ", sender.draft)
-        sender.submit("   ", resendConfirmed = true)
-        main.scheduler.runCurrent()
-        assertEquals(1, sent.size)
-    }
-
-    @Test
     fun localAttachmentFailureRestoresPreviousDeliveryState() {
         for (uncertain in listOf(false, true)) {
             state["deliveryUncertain"] = uncertain

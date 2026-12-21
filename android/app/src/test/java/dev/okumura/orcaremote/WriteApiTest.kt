@@ -134,51 +134,62 @@ class WriteApiTest {
     }
 
     @Test
-    fun groupMessagesReadTheLatestPage() {
-        var status = 200
+    fun groupMessagesRequireANumericRevision() {
+        val rows = """"messages":[{"id":"m","role":"owner","author":"あなた","text":"q","createdAt":3},""" +
+            """{"id":"reply/op","role":"bot","author":"A","text":"r","createdAt":3}],"hasEarlier":true"""
+        val bodies = ArrayDeque(listOf(
+            200 to """{"revision":4,$rows}""",
+            200 to """{$rows}""", 200 to """{"revision":"4",$rows}""", 200 to """{"revision":0,$rows}""",
+            200 to """{"revision":4.5,$rows}""", 200 to """{"revision":null,$rows}""", 200 to """{"revision":4}""",
+            503 to "{}", 404 to "{}",
+        ))
         withServer({ exchange ->
             assertEquals("GET", exchange.requestMethod)
             assertEquals("/api/groups/g-1/messages", exchange.requestURI.path)
             assertNull(exchange.requestURI.query)
-            if (status == 200) exchange.reply(200, """{"messages":[{"id":"m","role":"owner","author":"あなた","text":"q","createdAt":3},""" +
-                """{"id":"m/0","role":"bot","author":"A","text":"r","createdAt":3}],"hasEarlier":true}""")
-            else exchange.reply(status, "{}")
+            val (status, body) = bodies.removeFirst()
+            exchange.reply(status, body)
         }) { api ->
-            assertEquals(GroupMessages(listOf(
-                GroupMessage("m", "owner", "あなた", "q", 3), GroupMessage("m/0", "bot", "A", "r", 3),
+            assertEquals(GroupMessages(4, listOf(
+                GroupMessage("m", "owner", "あなた", "q", 3), GroupMessage("reply/op", "bot", "A", "r", 3),
             ), hasEarlier = true), api.groupMessages("g-1"))
-            status = 503
+            repeat(6) { assertEquals(ApiError.RESPONSE, failureFrom { api.groupMessages("g-1") }) }
             assertEquals(ApiError.WRITE_UNAVAILABLE, failureFrom { api.groupMessages("g-1") })
-            status = 404
             assertEquals(ApiError.NOT_FOUND, failureFrom { api.groupMessages("g-1") })
         }
     }
 
+    private val groupId = "12345678-abcd-1234-abcd-123456789abc"
+    private val messageId = "87654321-dcba-4321-dcba-cba987654321"
+
     @Test
-    fun groupSendPostsOnlyTheTextOnceAndReportsUnknownResults() {
+    fun groupSendPostsTheOperationOnceAndReportsEachOutcome() {
         val requests = mutableListOf<List<String>>()
         val replies = ArrayDeque(listOf(
             200 to """{"ok":true}""", 502 to """{"error":"unknown_result"}""", 502 to """{"error":"orca_failed"}""",
-            400 to "{}", 404 to "{}", 503 to "{}", 200 to "{}",
+            400 to "{}", 404 to "{}", 409 to """{"error":"conflict"}""", 503 to "{}", 200 to "{}",
         ))
         withServer({ exchange ->
             requests.add(listOf(exchange.requestMethod, exchange.requestURI.path, exchange.requestBody.bufferedReader().readText()))
             val (status, body) = replies.removeFirst()
             exchange.reply(status, body)
         }) { api ->
-            api.sendGroupMessage("g-1", " 全員へ\n ")
+            val op = GroupOperation(api.connection.url.toString(), groupId, messageId, " 全員へ\n ", 7)
+            api.sendGroupMessage(op)
             for (expected in listOf(ApiError.UNKNOWN_RESULT, ApiError.WRITE_FAILED, ApiError.BAD_REQUEST,
-                ApiError.NOT_FOUND, ApiError.WRITE_UNAVAILABLE, ApiError.UNKNOWN_RESULT)) {
-                assertEquals(expected, failureFrom { api.sendGroupMessage("g-1", "x") })
+                ApiError.NOT_FOUND, ApiError.CONFLICT, ApiError.WRITE_UNAVAILABLE, ApiError.UNKNOWN_RESULT)) {
+                assertEquals(expected, failureFrom { api.sendGroupMessage(op) })
             }
             // Refused before any request leaves the phone.
-            for (text in listOf(" ", "x".repeat(10_001))) {
-                assertEquals(ApiError.BAD_REQUEST, failureFrom { api.sendGroupMessage("g-1", text) })
+            for (bad in listOf(op.copy(text = " "), op.copy(text = "x".repeat(10_001)), op.copy(revision = 0),
+                op.copy(messageId = "not-a-uuid"), op.copy(connection = "https://other.example/"))) {
+                assertEquals(ApiError.BAD_REQUEST, failureFrom { api.sendGroupMessage(bad) })
             }
         }
-        assertEquals(listOf("POST", "/api/groups/g-1/messages", """{"text":" 全員へ\n "}"""), requests.first())
-        assertEquals(7, requests.size)
-        assertTrue(requests.all { it[0] == "POST" && it[1] == "/api/groups/g-1/messages" })
+        assertEquals(listOf("POST", "/api/groups/$groupId/messages",
+            """{"text":" 全員へ\n ","revision":7,"messageId":"$messageId"}"""), requests.first())
+        assertEquals(8, requests.size)
+        assertTrue(requests.all { it == requests.first() })
     }
 
     @Test
@@ -188,7 +199,8 @@ class WriteApiTest {
             exchange.requestBody.readBytes()
             calls.incrementAndGet()
         }) { api ->
-            assertEquals(ApiError.UNKNOWN_RESULT, failureFrom { api.sendGroupMessage("g", "一回だけ") })
+            val op = GroupOperation(api.connection.url.toString(), groupId, messageId, "一回だけ", 1)
+            assertEquals(ApiError.UNKNOWN_RESULT, failureFrom { api.sendGroupMessage(op) })
         }
         assertEquals(1, calls.get())
     }

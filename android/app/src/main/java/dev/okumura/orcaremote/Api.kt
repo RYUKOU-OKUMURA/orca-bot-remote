@@ -21,6 +21,10 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.longOrNull
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.ConnectionPool
@@ -72,9 +76,18 @@ data class SidebarFolder(val id: String, val name: String, val botIds: List<Stri
 @Serializable
 data class GroupRef(val id: String, val name: String)
 
-/** The group's latest page only; [hasEarlier] says older messages exist but are not served. */
+/** The group's latest page only; [hasEarlier] says older messages exist but are not served. [revision] is the member set the page was read for. */
 @Serializable
-data class GroupMessages(val messages: List<GroupMessage>, val hasEarlier: Boolean = false)
+data class GroupMessages(val revision: Long, val messages: List<GroupMessage>, val hasEarlier: Boolean = false)
+
+/** One send: its id, text and target revision never change, so a confirmed retry is the same operation. */
+@Serializable
+internal data class GroupOperation(val connection: String, val groupId: String, val messageId: String, val text: String, val revision: Long)
+
+@Serializable
+private data class GroupSend(val text: String, val revision: Long, val messageId: String)
+
+private val groupMessageId = Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 
 @Serializable
 data class GroupMessage(val id: String, val role: String, val author: String, val text: String, val createdAt: Long)
@@ -476,11 +489,26 @@ internal class OrcaApi(
         if (failure.error == ApiError.NOT_FOUND) null else throw failure
     }
 
-    suspend fun groupMessages(groupId: String): GroupMessages = get("groups", groupId, "messages", commands = true)
+    /** Without a whole-number revision of at least 1 there is no target to send to, so the page is unreadable. */
+    suspend fun groupMessages(groupId: String): GroupMessages {
+        val page = get<JsonObject>("groups", groupId, "messages", commands = true)
+        val revision = (page["revision"] as? JsonPrimitive)?.takeUnless { it.isString }?.longOrNull
+        if (revision == null || revision < 1) throw ApiFailure(ApiError.RESPONSE)
+        return try {
+            apiJson.decodeFromJsonElement<GroupMessages>(page)
+        } catch (_: SerializationException) {
+            throw ApiFailure(ApiError.RESPONSE)
+        } catch (_: IllegalArgumentException) {
+            throw ApiFailure(ApiError.RESPONSE)
+        }
+    }
 
-    suspend fun sendGroupMessage(groupId: String, text: String) {
-        if (!validGroupText(text)) throw ApiFailure(ApiError.BAD_REQUEST)
-        if (!post<OkReceipt>(200, request("groups", groupId, "messages").post(writeBody(text))).ok) {
+    suspend fun sendGroupMessage(operation: GroupOperation) {
+        if (operation.connection != connection.url.toString() || !validGroupText(operation.text) ||
+            operation.revision < 1 || !groupMessageId.matches(operation.messageId)
+        ) throw ApiFailure(ApiError.BAD_REQUEST)
+        val body = jsonBody(apiJson.encodeToString(GroupSend(operation.text, operation.revision, operation.messageId)))
+        if (!post<OkReceipt>(200, request("groups", operation.groupId, "messages").post(body)).ok) {
             throw ApiFailure(ApiError.UNKNOWN_RESULT)
         }
     }

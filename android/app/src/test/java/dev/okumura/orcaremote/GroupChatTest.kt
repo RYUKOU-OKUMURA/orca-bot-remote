@@ -1,0 +1,188 @@
+package dev.okumura.orcaremote
+
+import androidx.lifecycle.SavedStateHandle
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class GroupChatTest {
+    private val main = StandardTestDispatcher()
+    private val pages = Channel<Any>(Channel.UNLIMITED)
+    private val posts = mutableListOf<GroupOperation>()
+    private var outcome: ApiError? = null
+    private var stored: String? = null
+    private var ids = 0
+
+    @Before fun setMain() = Dispatchers.setMain(main)
+    @After fun resetMain() = Dispatchers.resetMain()
+
+    private fun page(revision: Long, vararg ids: String) =
+        GroupMessages(revision, ids.map { GroupMessage(it, "owner", "あなた", "t", 1) })
+
+    private fun chat(connection: String = "https://a.example/", group: String = "g") = GroupChat(
+        connection, group, SavedStateHandle(),
+        loadOperation = { stored }, saveOperation = { stored = it },
+        fetch = { pages.receive().let { it as? GroupMessages ?: throw ApiFailure(it as ApiError) } },
+        post = { op -> posts += op; outcome?.let { throw ApiFailure(it) } },
+        newId = { "id-${++ids}" },
+    )
+
+    private fun GroupChat.loaded(page: GroupMessages) = apply {
+        pages.trySend(page)
+        refresh()
+        main.scheduler.runCurrent()
+    }
+
+    @Test
+    fun nothingIsSentBeforeTheHistoryGivesATarget() {
+        val chat = chat()
+        chat.edit("全員へ")
+        chat.send()
+        main.scheduler.runCurrent()
+        assertFalse(chat.canSend)
+        assertTrue(posts.isEmpty())
+        chat.loaded(page(3))
+        assertTrue(chat.canSend)
+        chat.send()
+        main.scheduler.runCurrent()
+        assertEquals(listOf(GroupOperation("https://a.example/", "g", "id-1", "全員へ", 3)), posts)
+        assertEquals("", chat.draft)
+        assertNull(stored)
+    }
+
+    @Test
+    fun aChangedRevisionKeepsTheDraftAndWaitsForConfirmation() {
+        val chat = chat().loaded(page(3))
+        chat.edit("全員へ")
+        chat.loaded(page(4))
+        assertEquals(3L, chat.target)
+        assertTrue(chat.needsConfirm)
+        assertFalse(chat.canSend)
+        chat.send()
+        main.scheduler.runCurrent()
+        assertTrue(posts.isEmpty())
+        assertEquals("全員へ", chat.draft)
+        chat.confirm()
+        chat.send()
+        main.scheduler.runCurrent()
+        assertEquals(4L, posts.single().revision)
+    }
+
+    @Test
+    fun aConflictNeedsAFreshReadThenConfirmationAndANewOperation() {
+        val chat = chat().loaded(page(3))
+        chat.refresh() // A read already under way when the conflict arrives does not count.
+        main.scheduler.runCurrent()
+        chat.edit("全員へ")
+        outcome = ApiError.CONFLICT
+        chat.send()
+        main.scheduler.runCurrent()
+        assertNull(chat.operation)
+        assertNull(stored)
+        assertEquals("全員へ", chat.draft)
+        assertTrue(chat.needsConfirm)
+        assertFalse(chat.canConfirm)
+        pages.trySend(page(3))
+        main.scheduler.runCurrent()
+        assertFalse(chat.canConfirm)
+        pages.trySend(ApiError.CONNECTION) // The read that follows the conflict fails.
+        main.scheduler.runCurrent()
+        assertFalse(chat.canConfirm)
+        chat.loaded(page(3))
+        assertTrue(chat.canConfirm)
+        assertFalse(chat.canSend)
+        chat.confirm()
+        outcome = null
+        chat.send()
+        main.scheduler.runCurrent()
+        assertEquals(listOf("id-1", "id-2"), posts.map { it.messageId })
+    }
+
+    @Test
+    fun anUnknownResultSurvivesReopeningAndIsRetriedOnlyAsTheSameOperation() {
+        val first = chat().loaded(page(3))
+        first.edit("全員へ")
+        outcome = ApiError.UNKNOWN_RESULT
+        first.send()
+        main.scheduler.runCurrent()
+        val op = posts.single()
+        assertEquals(op, first.operation)
+
+        val reopened = chat().loaded(page(5))
+        assertEquals(op, reopened.operation)
+        reopened.edit("別の文")
+        reopened.confirm()
+        assertFalse(reopened.canSend)
+        reopened.send()
+        main.scheduler.runCurrent()
+        assertEquals(1, posts.size)
+
+        // Another group or connection never picks it up.
+        assertNull(chat(group = "other").operation)
+        assertNull(chat(connection = "https://b.example/").operation)
+
+        outcome = ApiError.CONFLICT
+        reopened.retry()
+        main.scheduler.runCurrent()
+        assertEquals(listOf(op, op), posts)
+        assertEquals(op, reopened.operation)
+        outcome = null
+        reopened.retry()
+        main.scheduler.runCurrent()
+        assertEquals(listOf(op, op, op), posts)
+        assertNull(stored)
+        assertEquals("別の文", reopened.draft)
+    }
+
+    @Test
+    fun theHistoryOrTheOwnerSettlesAnUncertainSend() {
+        outcome = ApiError.UNKNOWN_RESULT
+        val chat = chat().loaded(page(3))
+        chat.edit("全員へ")
+        chat.send()
+        main.scheduler.runCurrent()
+        chat.loaded(page(3, "id-1"))
+        assertNull(chat.operation)
+        assertNull(stored)
+        assertEquals("", chat.draft)
+
+        chat.edit("次")
+        chat.send()
+        main.scheduler.runCurrent()
+        assertNotEquals(null, stored)
+        chat.markAsSent()
+        assertNull(stored)
+        assertEquals(2, posts.size)
+    }
+
+    @Test
+    fun anUnreadablePageAfterAGoodOneBlocksSending() {
+        var broken = false
+        val chat = GroupChat("https://a.example/", "g", SavedStateHandle(), { null }, {},
+            fetch = { if (broken) throw ApiFailure(ApiError.RESPONSE) else page(3) }, post = { posts += it })
+        chat.edit("全員へ")
+        chat.refresh()
+        main.scheduler.runCurrent()
+        assertTrue(chat.canSend)
+        broken = true
+        chat.refresh()
+        main.scheduler.runCurrent()
+        assertNull(chat.data)
+        assertFalse(chat.canSend)
+        chat.send()
+        main.scheduler.runCurrent()
+        assertTrue(posts.isEmpty())
+    }
+}

@@ -1249,13 +1249,30 @@ internal fun DraftField(
         readOnly = !enabled || sender.sending || sender.result != null,
         modifier = modifier,
         textStyle = MaterialTheme.typography.bodyLarge,
-        colors = OutlinedTextFieldDefaults.colors(
-            focusedLabelColor = orcaAccentText,
-            focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-        ),
+        colors = draftColors(),
     )
 }
+
+@Composable
+internal fun DraftField(value: String, onValueChange: (String) -> Unit, label: String, modifier: Modifier, readOnly: Boolean) {
+    OutlinedTextField(
+        value = value,
+        onValueChange = onValueChange,
+        label = { Text(label) },
+        maxLines = 5,
+        readOnly = readOnly,
+        modifier = modifier,
+        textStyle = MaterialTheme.typography.bodyLarge,
+        colors = draftColors(),
+    )
+}
+
+@Composable
+private fun draftColors() = OutlinedTextFieldDefaults.colors(
+    focusedLabelColor = orcaAccentText,
+    focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+)
 
 @Composable
 internal fun SendButton(
