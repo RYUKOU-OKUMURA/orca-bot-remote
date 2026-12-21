@@ -57,6 +57,33 @@ data class Bot(
 @Serializable
 data class Chats(val chats: List<Chat>)
 
+/** Desktop sidebar folders and group chats; each half is usable only when its flag says the server could read it. */
+@Serializable
+data class Sidebar(
+    val folders: List<SidebarFolder> = emptyList(),
+    val groups: List<GroupRef> = emptyList(),
+    val foldersAvailable: Boolean = false,
+    val groupsAvailable: Boolean = false,
+)
+
+@Serializable
+data class SidebarFolder(val id: String, val name: String, val botIds: List<String>)
+
+@Serializable
+data class GroupRef(val id: String, val name: String)
+
+/** The group's latest page only; [hasEarlier] says older messages exist but are not served. */
+@Serializable
+data class GroupMessages(val messages: List<GroupMessage>, val hasEarlier: Boolean = false)
+
+@Serializable
+data class GroupMessage(val id: String, val role: String, val author: String, val text: String, val createdAt: Long)
+
+internal const val MaxGroupText = 10_000
+
+/** Same rule as the server: not blank, at most 10,000 UTF-16 units including surrounding spaces. */
+internal fun validGroupText(text: String) = text.isNotBlank() && text.length <= MaxGroupText
+
 @Serializable
 data class Chat(
     val id: String,
@@ -442,6 +469,22 @@ internal class OrcaApi(
     } catch (failure: ApiFailure) {
         if (failure.error == ApiError.NOT_FOUND) null else throw failure
     }
+    /** Null on servers that predate the sidebar; the home screen then shows the plain bot list. */
+    suspend fun sidebar(): Sidebar? = try {
+        get<Sidebar>("sidebar")
+    } catch (failure: ApiFailure) {
+        if (failure.error == ApiError.NOT_FOUND) null else throw failure
+    }
+
+    suspend fun groupMessages(groupId: String): GroupMessages = get("groups", groupId, "messages", commands = true)
+
+    suspend fun sendGroupMessage(groupId: String, text: String) {
+        if (!validGroupText(text)) throw ApiFailure(ApiError.BAD_REQUEST)
+        if (!post<OkReceipt>(200, request("groups", groupId, "messages").post(writeBody(text))).ok) {
+            throw ApiFailure(ApiError.UNKNOWN_RESULT)
+        }
+    }
+
     suspend fun items(): Items = get("items")
     suspend fun item(bot: String, number: Long): ItemDetail = get("items", bot, number.toString())
     suspend fun summary(): LatestSummary = get("summary")

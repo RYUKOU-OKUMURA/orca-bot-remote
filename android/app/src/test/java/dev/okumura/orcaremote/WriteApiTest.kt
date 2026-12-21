@@ -111,6 +111,89 @@ class WriteApiTest {
     }
 
     @Test
+    fun sidebarDecodesAndOldServersFallBack() {
+        var status = 200
+        withServer({ exchange ->
+            assertEquals("GET", exchange.requestMethod)
+            assertEquals("/api/sidebar", exchange.requestURI.path)
+            when (status) {
+                200 -> exchange.reply(200, """{"folders":[{"id":"f","name":"F","botIds":["a"]}],"groups":[{"id":"g","name":"G"}],""" +
+                    """"foldersAvailable":true,"groupsAvailable":false,"extra":1}""")
+                else -> exchange.reply(status, "{}")
+            }
+        }) { api ->
+            assertEquals(
+                Sidebar(listOf(SidebarFolder("f", "F", listOf("a"))), listOf(GroupRef("g", "G")), foldersAvailable = true, groupsAvailable = false),
+                api.sidebar(),
+            )
+            status = 404
+            assertNull(api.sidebar())
+            status = 502
+            assertEquals(ApiError.ORCA, failureFrom { api.sidebar() })
+        }
+    }
+
+    @Test
+    fun groupMessagesReadTheLatestPage() {
+        var status = 200
+        withServer({ exchange ->
+            assertEquals("GET", exchange.requestMethod)
+            assertEquals("/api/groups/g-1/messages", exchange.requestURI.path)
+            assertNull(exchange.requestURI.query)
+            if (status == 200) exchange.reply(200, """{"messages":[{"id":"m","role":"owner","author":"あなた","text":"q","createdAt":3},""" +
+                """{"id":"m/0","role":"bot","author":"A","text":"r","createdAt":3}],"hasEarlier":true}""")
+            else exchange.reply(status, "{}")
+        }) { api ->
+            assertEquals(GroupMessages(listOf(
+                GroupMessage("m", "owner", "あなた", "q", 3), GroupMessage("m/0", "bot", "A", "r", 3),
+            ), hasEarlier = true), api.groupMessages("g-1"))
+            status = 503
+            assertEquals(ApiError.WRITE_UNAVAILABLE, failureFrom { api.groupMessages("g-1") })
+            status = 404
+            assertEquals(ApiError.NOT_FOUND, failureFrom { api.groupMessages("g-1") })
+        }
+    }
+
+    @Test
+    fun groupSendPostsOnlyTheTextOnceAndReportsUnknownResults() {
+        val requests = mutableListOf<List<String>>()
+        val replies = ArrayDeque(listOf(
+            200 to """{"ok":true}""", 502 to """{"error":"unknown_result"}""", 502 to """{"error":"orca_failed"}""",
+            400 to "{}", 404 to "{}", 503 to "{}", 200 to "{}",
+        ))
+        withServer({ exchange ->
+            requests.add(listOf(exchange.requestMethod, exchange.requestURI.path, exchange.requestBody.bufferedReader().readText()))
+            val (status, body) = replies.removeFirst()
+            exchange.reply(status, body)
+        }) { api ->
+            api.sendGroupMessage("g-1", " 全員へ\n ")
+            for (expected in listOf(ApiError.UNKNOWN_RESULT, ApiError.WRITE_FAILED, ApiError.BAD_REQUEST,
+                ApiError.NOT_FOUND, ApiError.WRITE_UNAVAILABLE, ApiError.UNKNOWN_RESULT)) {
+                assertEquals(expected, failureFrom { api.sendGroupMessage("g-1", "x") })
+            }
+            // Refused before any request leaves the phone.
+            for (text in listOf(" ", "x".repeat(10_001))) {
+                assertEquals(ApiError.BAD_REQUEST, failureFrom { api.sendGroupMessage("g-1", text) })
+            }
+        }
+        assertEquals(listOf("POST", "/api/groups/g-1/messages", """{"text":" 全員へ\n "}"""), requests.first())
+        assertEquals(7, requests.size)
+        assertTrue(requests.all { it[0] == "POST" && it[1] == "/api/groups/g-1/messages" })
+    }
+
+    @Test
+    fun droppedGroupSendIsUncertainAndNeverReplayed() {
+        val calls = AtomicInteger()
+        withServer({ exchange ->
+            exchange.requestBody.readBytes()
+            calls.incrementAndGet()
+        }) { api ->
+            assertEquals(ApiError.UNKNOWN_RESULT, failureFrom { api.sendGroupMessage("g", "一回だけ") })
+        }
+        assertEquals(1, calls.get())
+    }
+
+    @Test
     fun answerCarriesTheQuestionItWasShownFor() {
         assertEquals("""{"text":"はい","questionId":"e9"}""", apiJson.encodeToString(AnswerInput("はい", "e9")))
         assertEquals("""{"text":"はい"}""", apiJson.encodeToString(AnswerInput("はい")))
