@@ -262,6 +262,15 @@ internal class GroupChat(
         operation?.let { if (!sending) settle(it) }
     }
 
+    /** The owner checked the conversation and it never arrived: the text goes back to an empty draft, nothing is sent. */
+    fun markAsNotSent() {
+        val op = operation ?: return
+        if (sending) return
+        keep(null)
+        if (draft.isBlank()) edit(op.text)
+        sendError = null
+    }
+
     private fun attempt(op: GroupOperation, fresh: Boolean) {
         sending = true
         sendError = null
@@ -274,6 +283,8 @@ internal class GroupChat(
                 sendError = failure.error
                 // Only a first attempt that the server refused is known not to have arrived; an earlier try still might.
                 if (fresh && failure.error != ApiError.UNKNOWN_RESULT) keep(null)
+                // A refused retry may mean the first try arrived (its id is taken): read again so the history can settle it.
+                if (!fresh && failure.error == ApiError.CONFLICT) viewModelScope.launch { load(afterCurrent = true) }
                 if (fresh && failure.error == ApiError.CONFLICT) {
                     conflicted = true
                     savedState["conflicted"] = true
@@ -398,14 +409,17 @@ internal fun GroupScreen(api: OrcaApi, groupId: String, name: String, back: () -
                 val error = chat.sendError
                 when {
                     operation != null && !chat.sending -> {
+                        val refused = error == ApiError.CONFLICT
                         Text(when (error) {
                             null, ApiError.UNKNOWN_RESULT -> ApiError.UNKNOWN_RESULT.text
-                            ApiError.CONFLICT -> "同じ内容は送り直せませんでした。届いていないことを会話で確かめてから閉じてください。"
+                            ApiError.CONFLICT -> "同じ内容は送り直せませんでした。会話に届いているかを確かめて選んでください。"
                             else -> error.text
                         }, notice, color = MaterialTheme.colorScheme.error)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OrcaTextButton(onClick = chat::markAsSent) { Text("送信済みとして閉じる") }
-                            OrcaTextButton(onClick = { resend = true }) { Text("同じ内容で再送") }
+                            // The same id is refused again, so only the owner's reading of the conversation can end it.
+                            if (refused) OrcaTextButton(onClick = chat::markAsNotSent) { Text("未着として下書きに戻す") }
+                            else OrcaTextButton(onClick = { resend = true }) { Text("同じ内容で再送") }
                         }
                     }
                     chat.needsConfirm -> {

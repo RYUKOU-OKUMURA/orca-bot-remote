@@ -265,4 +265,52 @@ class GroupChatTest {
         assertEquals(listOf("id-3"), posts.map { it.messageId })
         assertEquals("", chat.draft)
     }
+
+    @Test
+    fun aRefusedRetryLetsTheOwnerTakeTheTextBackWithoutSending() {
+        outcome = ApiError.UNKNOWN_RESULT
+        chat().loaded(page(3)).apply { edit("全員へ"); send() }
+        main.scheduler.runCurrent()
+        val op = posts.single()
+
+        val reopened = chat().loaded(page(3))
+        assertEquals("", reopened.draft)
+        outcome = ApiError.CONFLICT
+        reopened.retry()
+        main.scheduler.runCurrent()
+        assertEquals(ApiError.CONFLICT, reopened.sendError)
+        pages.trySend(page(3)) // The re-read after the refusal: the message is not in it.
+        main.scheduler.runCurrent()
+        assertEquals(op, reopened.operation)
+
+        reopened.markAsNotSent()
+        assertNull(reopened.operation)
+        assertNull(stored)
+        assertEquals("全員へ", reopened.draft)
+        assertNull(reopened.sendError)
+        assertEquals(listOf(op, op), posts)
+        // Sending it again is a new operation the owner starts.
+        outcome = null
+        reopened.send()
+        main.scheduler.runCurrent()
+        assertEquals(listOf("id-1", "id-1", "id-2"), posts.map { it.messageId })
+    }
+
+    @Test
+    fun aRefusedRetryWhoseMessageArrivedSettlesAsSent() {
+        outcome = ApiError.UNKNOWN_RESULT
+        val chat = chat().loaded(page(3))
+        chat.edit("全員へ")
+        chat.send()
+        main.scheduler.runCurrent()
+        outcome = ApiError.CONFLICT
+        chat.retry()
+        main.scheduler.runCurrent()
+        pages.trySend(page(3, "id-1"))
+        main.scheduler.runCurrent()
+        assertNull(chat.operation)
+        assertNull(stored)
+        assertEquals("", chat.draft)
+        assertEquals(2, posts.size)
+    }
 }
