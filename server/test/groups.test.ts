@@ -137,3 +137,24 @@ test('返信範囲の取得中に別ホストのメンバーが加わった場�
   }) as Call;
   await assert.rejects(conversation(call, visible, id), { code: 'not_found' });
 });
+
+test('WAL形式で停止中は副ファイルを作らず、稼働中は未チェックポイントの更新を読む', async t => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const { readdirSync } = await import('node:fs');
+  const dir = mkdtempSync(join(tmpdir(), 'profile #'));
+  t.after(() => rmSync(dir, { recursive: true }));
+  const path = join(dir, 'profile-state.db');
+  const db = new DatabaseSync(path);
+  db.exec("pragma journal_mode=wal; create table profile_state_documents(domain,payload); insert into profile_state_documents values('ui','{}')");
+  db.close();
+  assert.deepEqual(await readFolders(visible, dir), []);
+  assert.deepEqual(readdirSync(dir), ['profile-state.db']);
+  const writer = new DatabaseSync(path);
+  try {
+    writer.exec(`pragma wal_autocheckpoint=0; update profile_state_documents set payload='{"botSidebarFolders":{"folders":[{"id":"1","name":"A","keys":["local/a"]}]}}'`);
+    assert.ok(readdirSync(dir).includes('profile-state.db-wal'));
+    assert.deepEqual((await readFolders(visible, dir)).map(f => f.id), ['1']);
+  } finally {
+    writer.close();
+  }
+});

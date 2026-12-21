@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process';
+import { profileQuery } from './profile.ts';
 import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -88,18 +88,6 @@ export function toQuota(rateLimits: unknown, display: Quota['display']): Quota {
   return { display, providers };
 }
 
-function sqliteDisplay(dir: string): Promise<string> {
-  return new Promise((resolve, reject) => {
-    // Read-only and bounded: a stuck read must not hold the server. The system sqlite3 also reads the live WAL file.
-    execFile('/usr/bin/sqlite3', ['-readonly', `file:${join(dir, 'profile-state.db')}?mode=ro`,
-      "select json_extract(payload, '$.usagePercentageDisplay') from profile_state_documents where domain = 'ui'"],
-    { timeout: 2000, env: { HOME: homedir() } }, (error, stdout) => {
-      if (error) reject(error);
-      else resolve(stdout.trim());
-    });
-  });
-}
-
 /**
  * The desktop's "used / left" toggle. Current Orca keeps it in profile-state.db (the .authority file says so);
  * older profiles keep it in orca-data.json. Anything unreadable means the desktop default, used.
@@ -124,7 +112,8 @@ async function readSetting(dir: string, strict: boolean): Promise<Quota['display
   const authority = (await readFile(join(dir, 'profile-state.db.authority'), 'utf8').catch(() => '')).trim();
   // The smoke check requires the current profile store, even when an older JSON file is still present.
   if (strict && authority !== 'sqlite') throw new Error('Orca の SQLite プロファイル設定が見つかりません。');
-  const value = authority === 'sqlite' ? await sqliteDisplay(dir)
+  const value = authority === 'sqlite' ? await profileQuery(dir,
+    "select json_extract(payload, '$.usagePercentageDisplay') from profile_state_documents where domain = 'ui'")
     : (JSON.parse(await readFile(join(dir, 'orca-data.json'), 'utf8')) as { ui?: { usagePercentageDisplay?: unknown } }).ui?.usagePercentageDisplay;
   if (strict && value !== 'used' && value !== 'remaining' && value !== 'left') {
     throw new Error('Orca の利用枠表示設定の値が無効です。');

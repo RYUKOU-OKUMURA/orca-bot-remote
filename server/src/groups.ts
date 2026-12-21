@@ -1,7 +1,4 @@
-import { execFile } from 'node:child_process';
-import { homedir } from 'node:os';
-import { join } from 'node:path';
-import { promisify } from 'node:util';
+import { profileQuery } from './profile.ts';
 import { uuid, BadInput } from './attachments.ts';
 import { profileDir } from './quota.ts';
 import { type Call, OrcaWriteError, readDevice, withOrcaDevice } from './orca-write.ts';
@@ -34,13 +31,11 @@ export function foldersFor(folders: Folder[], visible: Set<string>) {
 }
 
 export async function readFolders(visible: Set<string>, dir = profileDir) {
-  const { stdout } = await promisify(execFile)('/usr/bin/sqlite3', [
-    '-readonly', `file:${join(dir, 'profile-state.db')}?mode=ro`,
+  const stdout = await profileQuery(dir,
     `select case
        when json_type(payload) = 'object' and json_type(payload, '$.botSidebarFolders') is null then '[]'
        when json_type(payload, '$.botSidebarFolders.folders') = 'array' then json_extract(payload, '$.botSidebarFolders.folders')
-     end from profile_state_documents where domain='ui'`
-  ], { timeout: 2000, env: { HOME: homedir() } });
+     end from profile_state_documents where domain='ui'`);
   return foldersFor(JSON.parse(stdout), visible);
 }
 

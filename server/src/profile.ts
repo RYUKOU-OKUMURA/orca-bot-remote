@@ -1,0 +1,48 @@
+import { execFile } from 'node:child_process';
+import { stat } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
+import { setTimeout as delay } from 'node:timers/promises';
+
+async function stamp(path: string) {
+  try {
+    const s = await stat(path, { bigint: true });
+    if (!s.isFile()) throw new Error();
+    return [s.dev, s.ino, s.size, s.ctimeNs].join(':');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
+// Without sidecars, opening a WAL database normally can create them or fail
+// with CANTOPEN. Only accept an immutable read if the main file stayed stable
+// and no journal appeared. Live reads always use SQLite's WAL snapshot.
+export async function profileQuery(dir: string, sql: string) {
+  const path = join(dir, 'profile-state.db');
+  const snapshot = () => Promise.all(['', '-wal', '-shm', '-journal'].map(suffix => stamp(path + suffix)));
+  const signal = AbortSignal.timeout(2000);
+  async function read() {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      if (attempt) await delay(25, undefined, { signal });
+      const [db, wal, shm, journal] = await snapshot();
+      if (!db || journal || !!wal !== !!shm) continue;
+      const url = pathToFileURL(path);
+      url.searchParams.set('mode', 'ro');
+      if (!wal) url.searchParams.set('immutable', '1');
+      try {
+        const { stdout } = await promisify(execFile)('/usr/bin/sqlite3', ['-readonly', url.href, sql],
+          { signal, killSignal: 'SIGKILL', env: { HOME: homedir() } });
+        const [now, live, shared, rollback] = await snapshot();
+        if (now === db && !rollback && (wal ? live && shared : !live && !shared)) return stdout.trim();
+      } catch (error) {
+        if (attempt === 2 || signal.aborted) throw error;
+      }
+    }
+    throw new Error('プロファイルの状態が変化しました。');
+  }
+  return Promise.race([read(), new Promise<never>((_, reject) =>
+    signal.addEventListener('abort', () => reject(signal.reason), { once: true }))]);
+}
