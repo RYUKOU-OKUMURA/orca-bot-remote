@@ -27,10 +27,12 @@ export async function profileQuery(dir: string, sql: string) {
 export async function checkGroupSchema(dir = join(homedir(), 'Library/Application Support/Orca')) {
   // Prepare only. No record is fetched, and the runtime group store is never initialized.
   await readonlyQuery(join(dir, 'orchestration.db'), `
-    select id, record from bot_groups limit 0;
+    select id, record from bot_groups order by rowid limit 0;
     select sequence, id, group_id, record from bot_group_messages limit 0;
-    select group_id, sidebar_order from bot_group_sidebar limit 0;
-    select operation_id, after_sequence, reply_order from bot_group_posted_replies limit 0;`);
+    select group_id, sidebar_order, latest from bot_group_sidebar limit 0;
+    select operation_id, dispatch_id from bot_group_worker_operations order by rowid limit 0;
+    select id, group_id, thread_id, operation_id, message_id, after_sequence, reply_order, reply_tie, turn_excerpt
+      from bot_group_posted_replies limit 0;`);
 }
 
 async function readonlyQuery(path: string, sql: string) {

@@ -220,11 +220,23 @@ test('朝の点検ではグループRPCを呼ばず、DBの必須テーブルと
   execFileSync('/usr/bin/sqlite3', [db, `
     create table bot_groups(id, record);
     create table bot_group_messages(sequence, id, group_id, record);
-    create table bot_group_sidebar(group_id, sidebar_order);
-    create table bot_group_posted_replies(operation_id, after_sequence);`]);
-  await assert.rejects(checkGroupSchema(dir));
-  execFileSync('/usr/bin/sqlite3', [db, 'alter table bot_group_posted_replies add column reply_order']);
+    create table bot_group_sidebar(group_id, sidebar_order, latest);
+    create table bot_group_worker_operations(operation_id, dispatch_id);
+    create table bot_group_posted_replies(id, group_id, thread_id, operation_id, message_id, after_sequence,
+      reply_order, reply_tie, turn_excerpt);`]);
   await checkGroupSchema(dir);
+  for (const [table, columns] of Object.entries({
+    bot_group_sidebar: ['latest'],
+    bot_group_worker_operations: ['operation_id', 'dispatch_id'],
+    bot_group_posted_replies: ['id', 'group_id', 'thread_id', 'operation_id', 'message_id', 'after_sequence',
+      'reply_order', 'reply_tie', 'turn_excerpt']
+  })) {
+    for (const column of columns) {
+      execFileSync('/usr/bin/sqlite3', [db, `alter table ${table} rename column ${column} to missing`]);
+      await assert.rejects(checkGroupSchema(dir), `${table}.${column}`);
+      execFileSync('/usr/bin/sqlite3', [db, `alter table ${table} rename column missing to ${column}`]);
+    }
+  }
 });
 
 test('表示用宛先は一覧と異なる場合も履歴と同じ版を使い、非メンバーの名前を返さない', async () => {
