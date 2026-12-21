@@ -3,8 +3,9 @@ import { uuid, BadInput } from './attachments.ts';
 import { profileDir } from './quota.ts';
 import { type Call, OrcaWriteError, readDevice, withOrcaDevice } from './orca-write.ts';
 
-type Folder = { id: string; name: string; keys: string[] };
-type Group = { id: string; name: string; revision: number; hostId: string; remoteMembers?: unknown[]; members: { botId: string }[] };
+type Folder = { id: string; name: string; folded?: boolean; keys: string[] };
+type Placement = { id: string; hostId: string; sidebarOrder?: number; createdAt?: number };
+type Group = Placement & { name: string; revision: number; remoteMembers?: unknown[]; members: { botId: string }[] };
 type Turn = { operationId: string; botId: string; botName: string; reply?: string | null; revoked?: boolean };
 type Reply = { order: { after: number; reply: number; tie?: number }; turn: Turn };
 type Position = { anchor: number; id: number };
@@ -15,28 +16,47 @@ type Message = {
   turns: Turn[];
 };
 
-export function foldersFor(folders: Folder[], visible: Set<string>) {
-  const used = new Set<string>();
-  return folders.flatMap(({ id, name, keys }) => {
-    if (!id || typeof id !== 'string' || typeof name !== 'string' || !Array.isArray(keys)) throw new Error();
-    const botIds = keys.flatMap(key => {
-      if (!key.startsWith('local/')) return [];
-      const bot = key.slice(6);
-      if (!visible.has(bot) || used.has(bot)) return [];
-      used.add(bot);
-      return [bot];
+type Item = { kind: 'bot' | 'group'; id: string };
+
+export function layout(folders: Folder[], visible: Set<string>, groups: Group[], bots: Placement[]) {
+  // Desktop uses the same host/id key for both kinds. Never guess on an ID collision.
+  const available = new Map<string, Item>();
+  for (const id of visible) available.set('local/' + id, { kind: 'bot', id });
+  const order = new Map(bots.filter(b => b.hostId === 'local' && visible.has(b.id)).map(b => [b.id, b]));
+  for (const group of groups) {
+    if (visible.has(group.id)) continue;
+    available.set('local/' + group.id, { kind: 'group', id: group.id });
+    order.set(group.id, group);
+  }
+  const placed = folders.flatMap(({ id, name, folded = false, keys }) => {
+    if (!id || typeof id !== 'string' || typeof name !== 'string' || typeof folded !== 'boolean' ||
+        !Array.isArray(keys) || !keys.every(key => typeof key === 'string')) throw new Error();
+    const items = keys.flatMap(key => {
+      const item = available.get(key);
+      available.delete(key);
+      return item ? [item] : [];
     });
-    return botIds.length ? [{ id, name, botIds }] : [];
+    const botIds = items.filter(item => item.kind === 'bot').map(item => item.id);
+    return items.length ? [{ id, name, folded, items, botIds }] : [];
   });
+  const looseItems = [...available.values()].sort((a, b) => {
+    const x = order.get(a.id), y = order.get(b.id);
+    return (x?.sidebarOrder ?? -1) - (y?.sidebarOrder ?? -1) || (y?.createdAt ?? 0) - (x?.createdAt ?? 0);
+  });
+  return { folders: placed, looseItems };
 }
 
-export async function readFolders(visible: Set<string>, dir = profileDir) {
+async function readProfileFolders(dir = profileDir): Promise<Folder[]> {
   const stdout = await profileQuery(dir,
     `select case
        when json_type(payload) = 'object' and json_type(payload, '$.botSidebarFolders') is null then '[]'
        when json_type(payload, '$.botSidebarFolders.folders') = 'array' then json_extract(payload, '$.botSidebarFolders.folders')
      end from profile_state_documents where domain='ui'`);
-  return foldersFor(JSON.parse(stdout), visible);
+  return JSON.parse(stdout);
+}
+
+export async function readFolders(visible: Set<string>, dir = profileDir) {
+  return layout(await readProfileFolders(dir), visible, [], []).folders;
 }
 
 function exposed(group: Group, visible: Set<string>) {
@@ -124,12 +144,21 @@ async function orderedReplies(call: Call, group: Group, visible: Set<string>, me
 }
 
 export async function sidebar(visible: Set<string>, signal: AbortSignal, dir?: string) {
-  const [folders, groups] = await Promise.all([
-    readFolders(visible, dir).catch(() => null),
-    withOrcaDeviceSafe(AbortSignal.any([signal, AbortSignal.timeout(4000)]), call => groupsFor(call, visible)).catch(() => null)
+  const budget = AbortSignal.any([signal, AbortSignal.timeout(4000)]);
+  const [listing, groups] = await Promise.all([
+    withOrcaDeviceSafe(budget, call => call<{ bots: Placement[]; botSidebarFolders?: { folders: Folder[] } }>('bots.list'))
+      .catch(() => null),
+    withOrcaDeviceSafe(budget, call => groupsFor(call, visible)).catch(() => null)
   ]);
-  return { folders: folders ?? [], foldersAvailable: folders !== null,
-    groups: groups?.map(({ id, name }) => ({ id, name })) ?? [], groupsAvailable: groups !== null };
+  const bots = Array.isArray(listing?.bots) ? listing.bots : [];
+  const rows = groups ?? [];
+  const summary = { groups: rows.map(({ id, name }) => ({ id, name })), groupsAvailable: groups !== null };
+  try {
+    const folders = listing?.botSidebarFolders?.folders ?? await readProfileFolders(dir);
+    return { ...summary, ...layout(folders, visible, rows, bots), foldersAvailable: true };
+  } catch {
+    return { ...summary, ...layout([], visible, rows, bots), foldersAvailable: false };
+  }
 }
 
 // Include synchronous device configuration failures in the rejected promise.

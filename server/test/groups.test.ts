@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { conversation, groupPost, foldersFor, groupsFor, readFolders } from '../src/groups.ts';
+import { conversation, groupPost, layout, groupsFor, readFolders } from '../src/groups.ts';
 import { type Call, OrcaWriteError } from '../src/orca-write.ts';
 import { BadInput } from '../src/attachments.ts';
 
@@ -14,11 +14,11 @@ const post = { text: 'test', revision: 2, messageId: 'abcdefab-abcd-1234-abcd-12
 const group = { id, name: 'room', revision: 2, hostId: 'local', members: [{ botId: 'a' }] };
 
 test('フォルダ順と所属順を維持し非公開、別ホスト、重複を除外する', async () => {
-  assert.deepEqual(foldersFor([
+  assert.deepEqual(layout([
     { id: '2', name: 'B', keys: ['local/b', 'local/private'] },
     { id: '1', name: 'A', keys: ['local/b', 'other/a', 'local/a'] },
     { id: '3', name: 'C', keys: ['remote/a'] }
-  ], visible), [{ id: '2', name: 'B', botIds: ['b'] }, { id: '1', name: 'A', botIds: ['a'] }]);
+  ], visible, [], []).folders.map(f => f.botIds), [['b'], ['a']]);
   await assert.rejects(readFolders(visible, '/dev/null'));
 });
 
@@ -157,4 +157,18 @@ test('WAL形式で停止中は副ファイルを作らず、稼働中は未チ�
   } finally {
     writer.close();
   }
+});
+
+test('フォルダ内は保存キー順、未所属はBotとグループを混ぜてsidebarOrder順にする', () => {
+  const bots = [{ id: 'a', hostId: 'local', sidebarOrder: 4 }, { id: 'b', hostId: 'local', sidebarOrder: 1 }];
+  const groups = [{ ...group, sidebarOrder: 2 }];
+  const item = { kind: 'group', id };
+  const a = { kind: 'bot', id: 'a' }, b = { kind: 'bot', id: 'b' };
+  assert.deepEqual(layout([], visible, groups, bots).looseItems, [b, item, a]);
+  assert.deepEqual(layout([{ id: 'f', name: 'F', folded: true, keys: ['local/a', 'local/' + id] }],
+    visible, groups, bots), {
+    folders: [{ id: 'f', name: 'F', folded: true, botIds: ['a'], items: [a, item] }], looseItems: [b]
+  });
+  assert.deepEqual(layout([{ id: 'f', name: 'F', keys: ['local/' + id] }], visible, groups, bots).folders,
+    [{ id: 'f', name: 'F', folded: false, botIds: [], items: [item] }]);
 });
