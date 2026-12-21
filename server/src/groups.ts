@@ -19,7 +19,7 @@ type Message = {
 
 type Item = { kind: 'bot' | 'group'; id: string };
 
-export function layout(folders: Folder[], visible: Set<string>, groups: Group[], bots: Placement[]) {
+export function layout(folders: Folder[], visible: Set<string>, groups: Group[], bots: Placement[], loose?: string[]) {
   // Desktop uses the same host/id key for both kinds. Never guess on an ID collision.
   const available = new Map<string, Item>();
   for (const id of visible) available.set('local/' + id, { kind: 'bot', id });
@@ -44,7 +44,21 @@ export function layout(folders: Folder[], visible: Set<string>, groups: Group[],
     const x = order.get(a.id), y = order.get(b.id);
     return (x?.sidebarOrder ?? -1) - (y?.sidebarOrder ?? -1) || (y?.createdAt ?? 0) - (x?.createdAt ?? 0);
   });
-  return { folders: placed, looseItems };
+  const base = { folders: placed, looseItems };
+  // Desktop stores only the suffix beginning with the first interleaved row.
+  // Current shared settings omit it. Do not consult the renderer's local storage.
+  if (!Array.isArray(loose) || !loose.length || !loose.every(key => typeof key === 'string')) return base;
+  const suffix = new Set(loose);
+  if (suffix.size !== loose.length) return base;
+  const folderRows = placed.map(({ id }) => ({ kind: 'folder' as const, id }));
+  const byKey = new Map<string, Item | { kind: 'folder'; id: string }>();
+  for (const row of folderRows) byKey.set('folder:' + row.id, row);
+  for (const row of looseItems) byKey.set('local/' + row.id, row);
+  const topLevel = [
+    ...Array.from(byKey, ([key, row]) => suffix.has(key) ? [] : [row]).flat(),
+    ...loose.flatMap(key => byKey.get(key) ?? [])
+  ];
+  return { ...base, topLevel };
 }
 
 async function readProfileFolders(dir = profileDir): Promise<Folder[]> {
@@ -185,7 +199,7 @@ async function orderedReplies(call: Call, group: Group, visible: Set<string>, me
 export async function sidebar(visible: Set<string>, signal: AbortSignal, dir?: string) {
   const budget = AbortSignal.any([signal, AbortSignal.timeout(4000)]);
   const [listing, groups] = await Promise.all([
-    withOrcaDeviceSafe(budget, call => call<{ bots: Placement[]; botSidebarFolders?: { folders: Folder[] } }>('bots.list'))
+    withOrcaDeviceSafe(budget, call => call<{ bots: Placement[]; botSidebarFolders?: { folders: Folder[]; loose?: string[] } }>('bots.list'))
       .catch(() => null),
     withOrcaDeviceSafe(budget, call => groupsFor(call, visible)).catch(() => null)
   ]);
@@ -194,7 +208,7 @@ export async function sidebar(visible: Set<string>, signal: AbortSignal, dir?: s
   const summary = { groups: rows.map(({ id, name }) => ({ id, name })), groupsAvailable: groups !== null };
   try {
     const folders = listing?.botSidebarFolders?.folders ?? await readProfileFolders(dir);
-    return { ...summary, ...layout(folders, visible, rows, bots), foldersAvailable: true };
+    return { ...summary, ...layout(folders, visible, rows, bots, listing?.botSidebarFolders?.loose), foldersAvailable: true };
   } catch {
     return { ...summary, ...layout([], visible, rows, bots), foldersAvailable: false };
   }

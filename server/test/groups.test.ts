@@ -239,3 +239,17 @@ test('表示用宛先は一覧と異なる場合も履歴と同じ版を使い�
   await assert.rejects(read({ kind: 'bot', botId: 'a' }), { code: 'conflict' });
   await assert.rejects(read({ kind: 'unknown' }), { code: 'conflict' });
 });
+
+test('専用設定にlooseがあれば公開対象だけをフォルダ間に配置し、未提供時は従来順を保つ', () => {
+  const folders = [{ id: 'first', name: 'F', keys: ['local/a'] }, { id: 'last', name: 'L', keys: ['local/b'] }];
+  const result = layout(folders, visible, [group], [], ['local/hidden', 'local/' + id, 'folder:last', 'local/a']);
+  assert.ok('topLevel' in result);
+  assert.deepEqual(result.topLevel, [
+    { kind: 'folder', id: 'first' }, { kind: 'group', id }, { kind: 'folder', id: 'last' }
+  ]);
+  for (const loose of [undefined, [], ['folder:last', 'folder:last']]) {
+    const base = layout(folders, visible, [group], [], loose);
+    assert.ok(!('topLevel' in base));
+    assert.deepEqual(base.looseItems, [{ kind: 'group', id }]);
+  }
+});
