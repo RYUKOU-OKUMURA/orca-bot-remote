@@ -31,7 +31,8 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 internal data class BotSection(val folder: SidebarFolder?, val bots: List<Bot>)
 
 /**
- * Desktop folders in their order, each with its bots in the folder's order; bots in no folder follow in the server's order.
+ * Bots in no folder first, in the server's order (below a folder they would read as its members),
+ * then desktop folders in their order, each with its bots in the folder's order.
  * Only bots the server listed appear, each once; a folder left empty is dropped. Without readable folders the list is as before.
  */
 internal fun folderSections(bots: List<Bot>, sidebar: Sidebar?): List<BotSection> {
@@ -43,7 +44,7 @@ internal fun folderSections(bots: List<Bot>, sidebar: Sidebar?): List<BotSection
         if (members.isEmpty()) null else BotSection(folder, members)
     }
     val rest = bots.filter { it.id !in placed }
-    return if (rest.isEmpty()) sections else sections + BotSection(null, rest)
+    return if (rest.isEmpty()) sections else listOf(BotSection(null, rest)) + sections
 }
 
 /** Groups to list on the home screen; none when the server could not read them. */
@@ -118,7 +119,7 @@ internal fun GroupScreen(api: OrcaApi, groupId: String, name: String, back: () -
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    DraftField(sender, "$name へ", Modifier.weight(1f))
+                    DraftField(sender, "$name に送る", Modifier.weight(1f))
                     SendButton(sender)
                 }
                 SendStatus(sender, settings, showError = pending == null || pendingStatus != PendingState.FAILED)

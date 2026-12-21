@@ -22,7 +22,7 @@ class GroupsTest {
             foldersAvailable = true,
         )
         assertEquals(
-            listOf("後" to listOf("c", "a"), "先" to listOf("b"), null to listOf("main", "d")),
+            listOf(null to listOf("main", "d"), "後" to listOf("c", "a"), "先" to listOf("b")),
             shape(folderSections(bots, sidebar)),
         )
     }
