@@ -111,6 +111,23 @@ class GroupChatTest {
     }
 
     @Test
+    fun aRefusedSendKeepsTheDraftAndStartsANewOperationNextTime() {
+        val chat = chat().loaded(page(3))
+        chat.edit("全員へ")
+        for (refusal in listOf(ApiError.WRITE_FAILED, ApiError.BAD_REQUEST, ApiError.CONNECTION)) {
+            outcome = refusal
+            chat.send()
+            main.scheduler.runCurrent()
+            assertEquals(refusal, chat.sendError)
+            assertEquals("全員へ", chat.draft)
+            assertNull(chat.operation)
+            assertNull(stored)
+            assertTrue(chat.canSend)
+        }
+        assertEquals(listOf("id-1", "id-2", "id-3"), posts.map { it.messageId })
+    }
+
+    @Test
     fun anUnknownResultSurvivesReopeningAndIsRetriedOnlyAsTheSameOperation() {
         val first = chat().loaded(page(3))
         first.edit("全員へ")

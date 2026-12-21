@@ -71,6 +71,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -325,7 +326,8 @@ internal fun HomeScreen(
     val context = LocalContext.current.applicationContext
     // Optional: an old server or a failed read leaves the plain bot list, and a failed refresh keeps the last order.
     val sidebar = screenModel("sidebar") { api.sidebar() }
-    var closedFolders by rememberSaveable { mutableStateOf(emptyList<String>()) }
+    // Only folders the owner opened or closed here; the rest follow the desktop's folded state.
+    var folderOpen by rememberSaveable { mutableStateOf(emptyMap<String, Boolean>()) }
     var groupsOpen by rememberSaveable { mutableStateOf(true) }
     val bots = liveScreenModel(api, ScreenUpdates.BOTS, "bots") {
         val publish = QuickMemoWidgetProvider.startCountRead(context, api.connection)
@@ -397,62 +399,74 @@ internal fun HomeScreen(
                 ) {
                     val botList = bots.data
                     if (botList?.isEmpty() == true) item { Text("Bot が見つかりません", Modifier.padding(OrcaInset)) }
-                    folderSections(botList.orEmpty(), sidebar.data).forEach { section ->
-                        val folder = section.folder
-                        if (folder != null) item(key = "folder/${folder.id}") {
-                            val open = folder.id !in closedFolders
-                            FoldHeader(folder.name, section.bots.size, open) {
-                                closedFolders = if (open) closedFolders + folder.id else closedFolders - folder.id
-                            }
-                        }
-                        if (folder == null || folder.id !in closedFolders) section.bots.forEach { bot ->
-                            val expanded = expandedBot == bot.name
-                            val chats = if (expanded) meta.split(bot.name, inlineChats?.data?.chats.orEmpty()) else null
-                            item(key = "bot/${bot.id}") {
+                    fun botRows(bot: Bot, indent: Dp) {
+                        val expanded = expandedBot == bot.name
+                        val chats = if (expanded) meta.split(bot.name, inlineChats?.data?.chats.orEmpty()) else null
+                        item(key = "bot/${bot.id}") {
+                            Box(Modifier.padding(start = indent)) {
                                 BotRow(
                                     bot, unread = meta.unread(bot),
                                     expanded = expanded,
                                     open = { openBot(bot.name) },
                                     toggle = { expandedBot = if (expanded) null else bot.name },
                                 )
-                                if (expanded && inlineChats != null) {
-                                    when {
-                                        inlineChats.error == ApiError.UNAUTHORIZED -> OrcaTextButton(
-                                            onClick = settings,
-                                            modifier = Modifier.padding(start = 48.dp),
-                                        ) { Text("設定を開く") }
-                                        inlineChats.error != null -> OrcaTextButton(
-                                            onClick = { openBot(bot.name) },
-                                            modifier = Modifier.padding(start = 48.dp),
-                                        ) { Text("チャット一覧を開く") }
-                                        inlineChats.data == null -> LinearProgressIndicator(
-                                            Modifier.fillMaxWidth().padding(horizontal = 48.dp, vertical = 8.dp),
-                                        )
-                                        chats != null && chats.open.isEmpty() && chats.history.isEmpty() -> Text(
-                                            "チャットはまだありません",
-                                            Modifier.padding(start = 56.dp, top = 8.dp, bottom = 8.dp),
-                                            style = MaterialTheme.typography.bodyMedium,
-                                        )
-                                    }
+                            }
+                            if (expanded && inlineChats != null) {
+                                when {
+                                    inlineChats.error == ApiError.UNAUTHORIZED -> OrcaTextButton(
+                                        onClick = settings,
+                                        modifier = Modifier.padding(start = 48.dp),
+                                    ) { Text("設定を開く") }
+                                    inlineChats.error != null -> OrcaTextButton(
+                                        onClick = { openBot(bot.name) },
+                                        modifier = Modifier.padding(start = 48.dp),
+                                    ) { Text("チャット一覧を開く") }
+                                    inlineChats.data == null -> LinearProgressIndicator(
+                                        Modifier.fillMaxWidth().padding(horizontal = 48.dp, vertical = 8.dp),
+                                    )
+                                    chats != null && chats.open.isEmpty() && chats.history.isEmpty() -> Text(
+                                        "チャットはまだありません",
+                                        Modifier.padding(start = 56.dp, top = 8.dp, bottom = 8.dp),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                    )
                                 }
                             }
-                            if (chats != null && inlineChats?.error == null) {
-                                chatGroups(chats, inlineHistory, { inlineHistory = !inlineHistory }, "chat/${bot.id}/",
-                                    Modifier.padding(start = 40.dp)) { chat ->
-                                    ChatRow(chat, bot.name, meta, Modifier.padding(start = 40.dp), showPreview = false,
-                                        archive = { archive(bot.name, listOf(chat), false) }) {
-                                        openChat(bot.name, chat.id, chat.displayTitle)
-                                    }
+                        }
+                        if (chats != null && inlineChats?.error == null) {
+                            chatGroups(chats, inlineHistory, { inlineHistory = !inlineHistory }, "chat/${bot.id}/",
+                                Modifier.padding(start = 40.dp)) { chat ->
+                                ChatRow(chat, bot.name, meta, Modifier.padding(start = 40.dp), showPreview = false,
+                                    archive = { archive(bot.name, listOf(chat), false) }) {
+                                    openChat(bot.name, chat.id, chat.displayTitle)
                                 }
                             }
                         }
                     }
-                    val groups = visibleGroups(sidebar.data)
-                    if (botList != null && groups.isNotEmpty()) {
-                        item(key = "groups") { FoldHeader("グループ", groups.size, groupsOpen) { groupsOpen = !groupsOpen } }
-                        if (groupsOpen) items(groups, key = { "group/${it.id}" }) { group ->
-                            ListRow(title = group.name, onClick = { openGroup(group) }, leading = { OrcaIcon(R.drawable.ic_chat) })
+                    fun groupRow(group: GroupRef, indent: Dp) = item(key = "group/${group.id}") {
+                        ListRow(title = group.name, onClick = { openGroup(group) }, modifier = Modifier.padding(start = indent),
+                            leading = { OrcaIcon(R.drawable.ic_chat) })
+                    }
+                    val layout = homeLayout(botList.orEmpty(), sidebar.data)
+                    layout.sections.forEach { section ->
+                        val folder = section.folder
+                        val open = folder == null || folderOpen[folder.id] ?: !folder.folded
+                        if (folder != null) item(key = "folder/${folder.id}") {
+                            FoldHeader(folder.name, section.entries.size, open) { folderOpen = folderOpen + (folder.id to !open) }
                         }
+                        // Folder members sit one step in, so loose items after the last folder do not read as its members.
+                        val indent = if (folder == null) 0.dp else 16.dp
+                        if (open) section.entries.forEach { entry ->
+                            when (entry) {
+                                is HomeEntry.BotEntry -> botRows(entry.bot, indent)
+                                is HomeEntry.GroupEntry -> groupRow(entry.group, indent)
+                            }
+                        }
+                    }
+                    if (botList != null && layout.separateGroups.isNotEmpty()) {
+                        item(key = "groups") {
+                            FoldHeader("グループ", layout.separateGroups.size, groupsOpen) { groupsOpen = !groupsOpen }
+                        }
+                        if (groupsOpen) layout.separateGroups.forEach { groupRow(it, 0.dp) }
                     }
                     item {
                         HorizontalDivider(

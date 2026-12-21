@@ -68,10 +68,21 @@ data class Sidebar(
     val groups: List<GroupRef> = emptyList(),
     val foldersAvailable: Boolean = false,
     val groupsAvailable: Boolean = false,
+    /** Desktop order of bots and groups outside every folder; absent on servers that predate mixed folders. */
+    val looseItems: List<SidebarItem>? = null,
 )
 
 @Serializable
-data class SidebarFolder(val id: String, val name: String, val botIds: List<String>)
+data class SidebarFolder(
+    val id: String, val name: String, val botIds: List<String>,
+    val folded: Boolean = false,
+    /** The folder's bots and groups in desktop order; absent on servers that list only [botIds]. */
+    val items: List<SidebarItem>? = null,
+)
+
+/** [kind] is "bot" or "group"; others are skipped. */
+@Serializable
+data class SidebarItem(val kind: String, val id: String)
 
 @Serializable
 data class GroupRef(val id: String, val name: String)

@@ -38,6 +38,62 @@ class GroupsTest {
         assertEquals(listOf("F" to listOf("b", "a")), shape(folderSections(listOf(bot("a"), bot("b")), allFiled)))
     }
 
+    private fun entries(layout: HomeLayout) = layout.sections.map { section ->
+        section.folder?.id to section.entries.map {
+            when (it) {
+                is HomeEntry.BotEntry -> "bot:" + it.bot.id
+                is HomeEntry.GroupEntry -> "group:" + it.group.id
+            }
+        }
+    }
+
+    private fun bot(kind: String, id: String) = SidebarItem(kind, id)
+    private val groups = listOf(GroupRef("g1", "朝会"), GroupRef("g2", "夜会"), GroupRef("g3", "未配置"))
+
+    @Test
+    fun mixedFoldersFollowTheDesktopWithLooseItemsLast() {
+        val sidebar = Sidebar(
+            folders = listOf(
+                SidebarFolder("f1", "開発", listOf("a"), folded = true,
+                    items = listOf(bot("group", "g2"), bot("bot", "a"), bot("bot", "gone"), bot("group", "hidden"), bot("task", "x"))),
+                SidebarFolder("f2", "空", emptyList(), items = listOf(bot("bot", "a"), bot("group", "g2"))),
+                SidebarFolder("f1", "重複", emptyList(), items = listOf(bot("bot", "b"))),
+                SidebarFolder("f3", "発信", listOf("c"), items = listOf(bot("bot", "c"), bot("group", "g1"))),
+            ),
+            groups = groups, foldersAvailable = true, groupsAvailable = true,
+            looseItems = listOf(bot("group", "g1"), bot("bot", "main"), bot("bot", "c")),
+        )
+        val layout = homeLayout(bots, sidebar)
+        assertEquals(listOf(
+            "f1" to listOf("group:g2", "bot:a"),
+            "f3" to listOf("bot:c", "group:g1"),
+            null to listOf("bot:main", "bot:b", "bot:d", "group:g3"),
+        ), entries(layout))
+        assertTrue(layout.separateGroups.isEmpty())
+        assertTrue(layout.sections.first().folder!!.folded)
+        // Groups the server could not read stay out of the folders too.
+        assertEquals(listOf("f1" to listOf("bot:a"), "f3" to listOf("bot:c"), null to listOf("bot:main", "bot:b", "bot:d")),
+            entries(homeLayout(bots, sidebar.copy(groupsAvailable = false))))
+    }
+
+    @Test
+    fun withoutMixedItemsTheBotOnlyLayoutAndGroupHeadingStay() {
+        val folders = listOf(SidebarFolder("f1", "開発", listOf("a")))
+        for (sidebar in listOf(
+            Sidebar(folders, groups, foldersAvailable = true, groupsAvailable = true),
+            Sidebar(folders.map { it.copy(items = listOf(bot("bot", "a"))) }, groups, foldersAvailable = true, groupsAvailable = true),
+            Sidebar(folders, groups, foldersAvailable = true, groupsAvailable = true, looseItems = emptyList()),
+        )) {
+            val layout = homeLayout(bots, sidebar)
+            assertEquals(listOf(null to listOf("bot:main", "bot:b", "bot:c", "bot:d"), "f1" to listOf("bot:a")), entries(layout))
+            assertEquals(groups, layout.separateGroups)
+        }
+        val unreadable = homeLayout(bots, Sidebar(folders.map { it.copy(items = emptyList()) }, groups,
+            foldersAvailable = false, groupsAvailable = true, looseItems = emptyList()))
+        assertEquals(listOf(null to bots.map { "bot:" + it.id }), entries(unreadable))
+        assertEquals(groups, unreadable.separateGroups)
+    }
+
     @Test
     fun groupsAppearOnlyWhenReadable() {
         val groups = listOf(GroupRef("g1", "朝会"), GroupRef("g1", "朝会"), GroupRef("g2", "夜会"))

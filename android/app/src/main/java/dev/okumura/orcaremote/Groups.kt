@@ -66,6 +66,49 @@ internal fun folderSections(bots: List<Bot>, sidebar: Sidebar?): List<BotSection
     return if (rest.isEmpty()) sections else listOf(BotSection(null, rest)) + sections
 }
 
+internal sealed interface HomeEntry {
+    data class BotEntry(val bot: Bot) : HomeEntry
+    data class GroupEntry(val group: GroupRef) : HomeEntry
+}
+
+internal data class HomeSection(val folder: SidebarFolder?, val entries: List<HomeEntry>)
+
+/** [separateGroups] are listed under their own heading; with mixed folders every group is already in [sections]. */
+internal data class HomeLayout(val sections: List<HomeSection>, val separateGroups: List<GroupRef>)
+
+/**
+ * With mixed folders, the desktop's own layout: folders in order, then everything outside them, each with bots and groups
+ * interleaved as on the desktop. Listed items the server did not expose are skipped, each item appears once, and anything
+ * the desktop placed nowhere joins the end of the loose items. Without them, the bot-only layout of [folderSections].
+ */
+internal fun homeLayout(bots: List<Bot>, sidebar: Sidebar?): HomeLayout {
+    val groups = visibleGroups(sidebar)
+    val folders = sidebar?.folders?.distinctBy { it.id }.orEmpty()
+    val loose = sidebar?.looseItems
+    if (sidebar?.foldersAvailable != true || loose == null || folders.any { it.items == null }) {
+        return HomeLayout(folderSections(bots, sidebar).map { section ->
+            HomeSection(section.folder, section.bots.map { HomeEntry.BotEntry(it) })
+        }, groups)
+    }
+    val botById = bots.associateBy { it.id }
+    val groupById = groups.associateBy { it.id }
+    val placed = mutableSetOf<String>()
+    fun entries(items: List<SidebarItem>) = items.mapNotNull { item ->
+        val entry = when (item.kind) {
+            "bot" -> botById[item.id]?.let { HomeEntry.BotEntry(it) }
+            "group" -> groupById[item.id]?.let { HomeEntry.GroupEntry(it) }
+            else -> null
+        }
+        entry?.takeIf { placed.add(item.kind + "/" + item.id) }
+    }
+    val sections = folders.mapNotNull { folder -> entries(folder.items!!).takeIf { it.isNotEmpty() }?.let { HomeSection(folder, it) } }
+    val looseEntries = entries(loose)
+    val rest = bots.filter { "bot/${it.id}" !in placed }.map { HomeEntry.BotEntry(it) } +
+        groups.filter { "group/${it.id}" !in placed }.map { HomeEntry.GroupEntry(it) }
+    val all = looseEntries + rest
+    return HomeLayout(if (all.isEmpty()) sections else sections + HomeSection(null, all), emptyList())
+}
+
 /** Groups to list on the home screen; none when the server could not read them. */
 internal fun visibleGroups(sidebar: Sidebar?): List<GroupRef> =
     if (sidebar?.groupsAvailable == true) sidebar.groups.distinctBy { it.id } else emptyList()
