@@ -21,7 +21,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -82,34 +81,62 @@ internal enum class SlotAction(val label: String) {
     RETRY("再試行"), SETTINGS("設定を開く"), CLOSE("閉じる"), MARK_SENT("送信済みとして閉じる")
 }
 
-/** The one line above the message box. */
+/** A sentence and the one thing to do about it. */
+internal data class SlotLine(val text: String, val action: SlotAction? = null)
+
+/** What stands above the message box. */
 internal sealed interface DockSlot {
-    data class Notice(val text: String, val action: SlotAction? = null) : DockSlot
+    data class Notice(val lines: List<SlotLine>) : DockSlot {
+        constructor(text: String, action: SlotAction? = null) : this(listOf(SlotLine(text, action)))
+
+        /** Something for the owner to do, which comes before the commands offered for a typed "/". */
+        val pressing get() = lines.any { it.action != null }
+    }
     data class Waiting(val first: ActivityRow, val count: Int) : DockSlot
 }
 
-/** What the line says: what went wrong, then news, then what waits for the owner's answer. With none of them there is no line. */
+/**
+ * What to say there: what went wrong, then news, then what waits for the owner's answer; null for none of them.
+ * [uncertain]: what became of the last message or command is unknown, which stops the next one. It always shows, with the way
+ * out of it; only over the keyboard it leaves that to the message's own [bubble]. [stopped]: a group shows what stops sending in
+ * a panel of its own, and these lines go with it.
+ */
 internal fun dockSlot(
     keyboard: Boolean,
     notice: String? = null,
     uncertain: Boolean = false,
+    bubble: Boolean = false,
+    stopped: Boolean = false,
     sendError: ApiError? = null,
     loadError: ApiError? = null,
     news: String? = null,
     waiting: StripGroupView? = null,
-): DockSlot? = when {
-    // Over the keyboard too: it answers what was just typed or tapped, and nothing else says why nothing happened.
-    notice != null -> DockSlot.Notice(notice, SlotAction.CLOSE)
-    keyboard -> null
-    sendError == ApiError.UNAUTHORIZED || loadError == ApiError.UNAUTHORIZED ->
-        DockSlot.Notice(ApiError.UNAUTHORIZED.text, SlotAction.SETTINGS)
-    // A resend that was refused leaves the first try as unknown as it was.
-    uncertain -> DockSlot.Notice(listOfNotNull(sendError?.let(::conversationSendError), ApiError.UNKNOWN_RESULT.text).joinToString("\n"),
-        SlotAction.MARK_SENT)
-    sendError != null -> DockSlot.Notice(conversationSendError(sendError), SlotAction.CLOSE)
-    loadError != null -> DockSlot.Notice(if (loadError == ApiError.NOT_FOUND) loadError.text else "更新できませんでした", SlotAction.RETRY)
-    news != null -> DockSlot.Notice(news)
-    else -> waiting?.rows?.firstOrNull()?.let { DockSlot.Waiting(it, waiting.count) }
+): DockSlot? {
+    val wrongToken = sendError == ApiError.UNAUTHORIZED || loadError == ApiError.UNAUTHORIZED
+    val unknown = uncertain && !(keyboard && bubble)
+    val lines = buildList {
+        // Over the keyboard too: it answers what was just typed or tapped, and nothing else says why nothing happened.
+        if (notice != null) add(SlotLine(notice, SlotAction.CLOSE))
+        // The owner decides by what the conversation shows, so an old one must not pass for the latest.
+        if ((unknown || stopped) && loadError != null) {
+            add(SlotLine("会話を更新できていません", if (wrongToken) SlotAction.SETTINGS else SlotAction.RETRY))
+        } else if (unknown && wrongToken) add(SlotLine(ApiError.UNAUTHORIZED.text, SlotAction.SETTINGS))
+        // A resend that was refused leaves the first try as unknown as it was.
+        if (unknown) add(SlotLine(
+            listOfNotNull(sendError?.takeIf { it != ApiError.UNAUTHORIZED }?.let(::conversationSendError), ApiError.UNKNOWN_RESULT.text)
+                .joinToString("\n"),
+            SlotAction.MARK_SENT,
+        ))
+    }
+    return when {
+        lines.isNotEmpty() -> DockSlot.Notice(lines)
+        keyboard || stopped -> null
+        wrongToken -> DockSlot.Notice(ApiError.UNAUTHORIZED.text, SlotAction.SETTINGS)
+        sendError != null -> DockSlot.Notice(conversationSendError(sendError), SlotAction.CLOSE)
+        loadError != null -> DockSlot.Notice(if (loadError == ApiError.NOT_FOUND) loadError.text else "更新できませんでした", SlotAction.RETRY)
+        news != null -> DockSlot.Notice(news)
+        else -> waiting?.rows?.firstOrNull()?.let { DockSlot.Waiting(it, waiting.count) }
+    }
 }
 
 /** How far the line's box reaches down behind the message box, so it also fills that box's rounded corners. */
@@ -122,10 +149,10 @@ private fun Modifier.tucked() = layout { measurable, constraints ->
     layout(box.width, (box.height - hidden).coerceAtLeast(0)) { box.place(0, 0) }
 }
 
-/** The message box with its line on top; [panel] takes the line's place. Neither ever pushes the box off a small screen. */
+/** The message box with [slot] on top; [panel] takes its place. Neither ever pushes the box off a small screen. */
 @Composable
 internal fun ChatDock(
-    slot: DockSlot?, busy: Boolean = false, act: (DockSlot) -> Unit,
+    slot: DockSlot?, busy: Boolean, act: (SlotAction) -> Unit, openWaiting: (DockSlot.Waiting) -> Unit = {},
     panel: (@Composable () -> Unit)? = null, input: @Composable () -> Unit,
 ) {
     // Still drawn while it slides away.
@@ -136,10 +163,8 @@ internal fun ChatDock(
         if (panel != null) Box(place) { panel() }
         else AnimatedVisibility(slot != null, place, expandVertically(tween(250), Alignment.Top), shrinkVertically(tween(200), Alignment.Top)) {
             when (val shown = last) {
-                is DockSlot.Notice -> SlotPanel {
-                    SlotText(shown.text) { shown.action?.let { SlotButton(it.label, !busy) { act(shown) } } }
-                }
-                is DockSlot.Waiting -> WaitingLine(shown) { act(shown) }
+                is DockSlot.Notice -> SlotPanel { SlotLines(shown, busy, act) }
+                is DockSlot.Waiting -> WaitingLine(shown) { openWaiting(shown) }
                 null -> Unit
             }
         }
@@ -158,15 +183,17 @@ internal fun SlotPanel(content: @Composable () -> Unit) = Column(
         .padding(start = 16.dp, end = 4.dp, bottom = SlotTuck),
 ) { content() }
 
-/** A sentence with its buttons beside it, or below when they do not fit. */
+/** Each sentence with its button beside it, or below when it does not fit. [busy] while the owner's own read runs. */
 @Composable
-internal fun SlotText(text: String, buttons: @Composable RowScope.() -> Unit) = FlowRow(
-    Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(OrcaGap, Alignment.End), itemVerticalAlignment = Alignment.CenterVertically,
-) {
-    Box(Modifier.weight(1f).widthIn(min = 160.dp).heightIn(min = 48.dp).padding(vertical = 8.dp), Alignment.CenterStart) {
-        Text(text, style = MaterialTheme.typography.bodyMedium)
+internal fun SlotLines(notice: DockSlot.Notice, busy: Boolean, act: (SlotAction) -> Unit) = notice.lines.forEach { (text, action) ->
+    FlowRow(
+        Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(OrcaGap, Alignment.End), itemVerticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.weight(1f).widthIn(min = 160.dp).heightIn(min = 48.dp).padding(vertical = 8.dp), Alignment.CenterStart) {
+            Text(text, style = MaterialTheme.typography.bodyMedium)
+        }
+        if (action != null) SlotButton(action.label, !busy || action != SlotAction.RETRY) { act(action) }
     }
-    Row(content = buttons)
 }
 
 @Composable

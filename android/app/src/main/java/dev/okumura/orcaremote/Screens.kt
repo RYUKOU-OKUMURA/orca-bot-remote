@@ -891,6 +891,7 @@ internal fun ConversationScreen(
                 keyboard,
                 notice = chat.notice?.takeIf { !adding && it != reason },
                 uncertain = sender.deliveryUncertain && !sender.sending,
+                bubble = pending != null,
                 sendError = sender.error?.takeIf { reason == null || it == ApiError.UNAUTHORIZED },
                 loadError = error.takeIf { ready },
                 news = news,
@@ -900,16 +901,13 @@ internal fun ConversationScreen(
                 sender, catalog, ready, busy = picked != null, slot, retry.busy,
                 act = {
                     when (it) {
-                        is DockSlot.Waiting -> if (it.count == 1) openItem(it.first.bot, it.first.number) else openItems()
-                        is DockSlot.Notice -> when (it.action) {
-                            SlotAction.RETRY -> retry.run()
-                            SlotAction.SETTINGS -> settings()
-                            SlotAction.CLOSE -> if (chat.notice != null) chat.notice = null else sender.errorShown()
-                            SlotAction.MARK_SENT -> sender.markAsSent()
-                            null -> Unit
-                        }
+                        SlotAction.RETRY -> retry.run()
+                        SlotAction.SETTINGS -> settings()
+                        SlotAction.CLOSE -> if (chat.notice != null) chat.notice = null else sender.errorShown()
+                        SlotAction.MARK_SENT -> sender.markAsSent()
                     }
                 },
+                openWaiting = { if (it.count == 1) openItem(it.first.bot, it.first.number) else openItems() },
                 openAdd = {
                     focus.clearFocus()
                     chat.notice = null

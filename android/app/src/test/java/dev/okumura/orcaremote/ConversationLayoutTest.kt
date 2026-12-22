@@ -9,30 +9,75 @@ import org.junit.Test
 class ConversationLayoutTest {
     private val row = ActivityRow("A", null, 1, "公開時間")
     private val waiting = StripGroupView(3, listOf(row), 2)
-    private fun action(slot: DockSlot?) = (slot as DockSlot.Notice).action
+    private val unknown = SlotLine(ApiError.UNKNOWN_RESULT.text, SlotAction.MARK_SENT)
+    private fun old(action: SlotAction) = SlotLine("会話を更新できていません", action)
+    private fun lines(slot: DockSlot?) = (slot as DockSlot.Notice).lines
 
     @Test
     fun theLineShowsOneThingTheMostUrgentFirst() {
         assertEquals(DockSlot.Notice("読めません", SlotAction.CLOSE),
-            dockSlot(false, "読めません", true, ApiError.CONFLICT, ApiError.ORCA, "変更しました", waiting))
-        assertEquals(SlotAction.MARK_SENT, action(dockSlot(false, null, true, null, ApiError.ORCA, "変更しました", waiting)))
-        assertEquals(SlotAction.CLOSE, action(dockSlot(false, null, false, ApiError.CONFLICT, ApiError.ORCA, "変更しました", waiting)))
+            dockSlot(false, "読めません", sendError = ApiError.CONFLICT, loadError = ApiError.ORCA, news = "変更しました", waiting = waiting))
+        assertEquals(DockSlot.Notice(conversationSendError(ApiError.CONFLICT), SlotAction.CLOSE),
+            dockSlot(false, sendError = ApiError.CONFLICT, loadError = ApiError.ORCA, news = "変更しました", waiting = waiting))
         assertEquals(DockSlot.Notice("更新できませんでした", SlotAction.RETRY), dockSlot(false, loadError = ApiError.ORCA, news = "変更しました", waiting = waiting))
         assertEquals(DockSlot.Notice("変更しました"), dockSlot(false, news = "変更しました", waiting = waiting))
         assertEquals(DockSlot.Waiting(row, 3), dockSlot(false, waiting = waiting))
     }
 
     @Test
+    fun nothingHidesAnUnknownResultOrTheWayOutOfIt() {
+        for (keyboard in listOf(false, true)) for (notice in listOf(null, "使えません")) {
+            for (sendError in listOf(null, ApiError.CONFLICT, ApiError.UNAUTHORIZED)) for (loadError in listOf(null, ApiError.ORCA, ApiError.UNAUTHORIZED)) {
+                val lines = lines(dockSlot(keyboard, notice, uncertain = true, sendError = sendError, loadError = loadError, news = "変更しました", waiting = waiting))
+                assertTrue(lines.last().text.endsWith(unknown.text))
+                assertEquals(SlotAction.MARK_SENT, lines.last().action)
+                assertEquals(notice != null, lines.first() == SlotLine("使えません", SlotAction.CLOSE))
+                assertEquals(loadError != null, lines.any { it.text == old(SlotAction.RETRY).text })
+                assertEquals(ApiError.UNAUTHORIZED in listOf(sendError, loadError), lines.any { it.action == SlotAction.SETTINGS })
+            }
+        }
+        // Over the keyboard a message's own bubble says it; a command has none.
+        assertEquals(listOf(unknown), lines(dockSlot(true, uncertain = true)))
+        assertEquals(listOf(unknown), lines(dockSlot(false, uncertain = true, bubble = true)))
+        assertNull(dockSlot(true, uncertain = true, bubble = true, loadError = ApiError.ORCA))
+    }
+
+    @Test
+    fun anOldConversationIsNamedWhereTheOwnerDecidesByIt() {
+        assertEquals(listOf(old(SlotAction.RETRY), unknown), lines(dockSlot(false, uncertain = true, loadError = ApiError.ORCA)))
+        assertEquals(listOf(old(SlotAction.SETTINGS), unknown), lines(dockSlot(false, uncertain = true, loadError = ApiError.UNAUTHORIZED)))
+        // Beside a group's panel, which itself says what stops the sending.
+        for (keyboard in listOf(false, true)) {
+            assertEquals(listOf(old(SlotAction.RETRY)), lines(dockSlot(keyboard, stopped = true, loadError = ApiError.NOT_FOUND)))
+            assertEquals(listOf(old(SlotAction.SETTINGS)), lines(dockSlot(keyboard, stopped = true, loadError = ApiError.UNAUTHORIZED)))
+            assertEquals(listOf(SlotLine("読めません", SlotAction.CLOSE)), lines(dockSlot(keyboard, "読めません", stopped = true)))
+            assertNull(dockSlot(keyboard, stopped = true))
+        }
+    }
+
+    @Test
     fun aRefusedResendSaysWhyAndThatTheFirstTryIsStillUnknown() {
-        val slot = dockSlot(false, uncertain = true, sendError = ApiError.CONFLICT) as DockSlot.Notice
-        assertEquals("このチャットは閉じているため送れません\n" + ApiError.UNKNOWN_RESULT.text, slot.text)
-        assertEquals(SlotAction.MARK_SENT, slot.action)
+        assertEquals(listOf(SlotLine("このチャットは閉じているため送れません\n" + unknown.text, SlotAction.MARK_SENT)),
+            lines(dockSlot(false, uncertain = true, sendError = ApiError.CONFLICT)))
+        assertEquals(listOf(SlotLine(ApiError.UNAUTHORIZED.text, SlotAction.SETTINGS), unknown),
+            lines(dockSlot(false, uncertain = true, sendError = ApiError.UNAUTHORIZED)))
+    }
+
+    @Test
+    fun whatTheOwnerHasToDoComesBeforeTheCommandsOfferedWhileTyping() {
+        fun pressing(slot: DockSlot?) = (slot as DockSlot.Notice).pressing
+        for (keyboard in listOf(false, true)) {
+            assertTrue(pressing(dockSlot(keyboard, uncertain = true)))
+            assertTrue(pressing(dockSlot(keyboard, "前の送信を確認するまで、コマンドは使えません")))
+        }
+        assertTrue(pressing(dockSlot(false, sendError = ApiError.CONFLICT)))
+        assertFalse(pressing(dockSlot(false, news = "会話をリセットしました")))
     }
 
     @Test
     fun aWrongTokenAlwaysLeadsToTheSettings() {
-        assertEquals(SlotAction.SETTINGS, action(dockSlot(false, uncertain = true, sendError = ApiError.UNAUTHORIZED)))
-        assertEquals(SlotAction.SETTINGS, action(dockSlot(false, sendError = ApiError.CONFLICT, loadError = ApiError.UNAUTHORIZED)))
+        assertEquals(DockSlot.Notice(ApiError.UNAUTHORIZED.text, SlotAction.SETTINGS),
+            dockSlot(false, sendError = ApiError.CONFLICT, loadError = ApiError.UNAUTHORIZED))
     }
 
     @Test
@@ -42,8 +87,8 @@ class ConversationLayoutTest {
     }
 
     @Test
-    fun theKeyboardHidesEverythingButTheAnswerToWhatWasJustDone() {
-        assertNull(dockSlot(true, null, true, ApiError.CONFLICT, ApiError.ORCA, "変更しました", waiting))
+    fun theKeyboardHidesWhatCanWait() {
+        assertNull(dockSlot(true, sendError = ApiError.CONFLICT, loadError = ApiError.ORCA, news = "変更しました", waiting = waiting))
         assertEquals(DockSlot.Notice("読めません", SlotAction.CLOSE), dockSlot(true, "読めません", waiting = waiting))
     }
 

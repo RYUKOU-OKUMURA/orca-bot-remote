@@ -448,18 +448,21 @@ internal fun GroupScreen(api: OrcaApi, meta: ChatMetaStore, groupId: String, nam
             }
             val error = chat.sendError
             val stopped = operation != null && !chat.sending || chat.needsConfirm || data != null && data.target == null || error != null
+            val slot = dockSlot(WindowInsets.isImeVisible, notice = voiceNotice, stopped = stopped, loadError = loadError.takeIf { data != null })
+            val act: (SlotAction) -> Unit = {
+                when (it) {
+                    SlotAction.SETTINGS -> settings()
+                    SlotAction.CLOSE -> voiceNotice = null
+                    else -> retry.run()
+                }
+            }
             ChatDock(
-                dockSlot(WindowInsets.isImeVisible, notice = voiceNotice, loadError = loadError.takeIf { data != null }), retry.busy,
-                act = {
-                    when ((it as DockSlot.Notice).action) {
-                        SlotAction.SETTINGS -> settings()
-                        SlotAction.CLOSE -> voiceNotice = null
-                        else -> retry.run()
-                    }
-                },
+                slot, retry.busy, act,
                 panel = if (!stopped) null else {
                     {
                         SlotPanel {
+                            // First, since nothing below can be decided by an old conversation.
+                            if (slot is DockSlot.Notice) SlotLines(slot, retry.busy, act)
                             when {
                                 operation != null && !chat.sending -> {
                                     // Why the same operation cannot go again, if it cannot; then only the owner's reading of the conversation ends it.
@@ -498,7 +501,7 @@ internal fun GroupScreen(api: OrcaApi, meta: ChatMetaStore, groupId: String, nam
                                 data != null && data.target == null -> PanelText(MissingTarget)
                                 error != null -> PanelText(error.text)
                             }
-                            if (error == ApiError.UNAUTHORIZED) PanelButtons { SlotButton("設定を開く", click = settings) }
+                            if (error == ApiError.UNAUTHORIZED && loadError != error) PanelButtons { SlotButton("設定を開く", click = settings) }
                         }
                     }
                 },
