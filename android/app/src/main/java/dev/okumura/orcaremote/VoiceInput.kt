@@ -6,9 +6,13 @@ import android.content.Intent
 import android.speech.RecognizerIntent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.size
 import androidx.compose.material3.IconButton
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 
 internal fun appendSpeech(draft: String, result: String?): String {
     val text = result?.trim().orEmpty()
@@ -20,11 +24,19 @@ internal fun appendSpeech(draft: String, result: String?): String {
 }
 
 @Composable
-internal fun VoiceInput(sender: SendModel<*>, enabled: Boolean, autoStart: Boolean = false) {
+internal fun VoiceInput(sender: SendModel<*>, enabled: Boolean, autoStart: Boolean = false, icon: Dp = 22.dp) = VoiceInput(
+    enabled, autoStart, icon,
+    spoken = { if (!sender.sending && sender.result == null) sender.draft = appendSpeech(sender.draft, it) },
+    failed = { sender.chat?.notice = it },
+)
+
+@Composable
+internal fun VoiceInput(
+    enabled: Boolean, autoStart: Boolean, icon: Dp, spoken: (String?) -> Unit, failed: (String) -> Unit,
+) {
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-        if (result.resultCode == Activity.RESULT_OK && !sender.sending && sender.result == null) {
-            val words = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
-            sender.draft = appendSpeech(sender.draft, words)
+        if (result.resultCode == Activity.RESULT_OK) {
+            spoken(result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull())
         }
     }
     fun launch() {
@@ -34,9 +46,9 @@ internal fun VoiceInput(sender: SendModel<*>, enabled: Boolean, autoStart: Boole
         try {
             launcher.launch(intent)
         } catch (_: ActivityNotFoundException) {
-            sender.chat?.notice = "この端末では音声入力を利用できません。キーボードで入力してください"
+            failed("この端末では音声入力を利用できません。キーボードで入力してください")
         } catch (_: SecurityException) {
-            sender.chat?.notice = "音声入力を起動できません。キーボードで入力してください"
+            failed("音声入力を起動できません。キーボードで入力してください")
         }
     }
     var launched by rememberSaveable { mutableStateOf(false) }
@@ -46,5 +58,5 @@ internal fun VoiceInput(sender: SendModel<*>, enabled: Boolean, autoStart: Boole
             launch()
         }
     }
-    IconButton(onClick = ::launch, enabled = enabled) { OrcaIcon(R.drawable.ic_mic, "音声入力") }
+    IconButton(onClick = ::launch, enabled = enabled) { OrcaIcon(R.drawable.ic_mic, "音声入力", Modifier.size(icon)) }
 }

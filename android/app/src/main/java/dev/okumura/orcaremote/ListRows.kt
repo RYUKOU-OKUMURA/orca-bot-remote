@@ -29,6 +29,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.draw.clip
@@ -69,7 +70,7 @@ internal fun BotRow(bot: Bot, unread: Boolean, expanded: Boolean, open: () -> Un
             work = if (bot.working) listOfNotNull("作業中", bot.activeWork?.takeIf(String::isNotBlank)).joinToString(" · ") else null,
             onClick = open,
             modifier = Modifier.weight(1f),
-            leading = { Mascot(bot) },
+            leading = { BotFace(bot.name, bot.avatar) },
             subtitle = when {
                 pausedWithPendingItems -> "$preview · 停止中"
                 bot.needsYou > 0 -> preview
@@ -251,19 +252,19 @@ private val Mascots = mapOf(
 
 internal fun avatarDrawable(avatar: String?): Int? = Mascots[avatar]
 
+/** A bot's face; one without a known mascot shows the first letter of its name. */
 @Composable
-private fun Mascot(bot: Bot) {
-    val shape = MaterialTheme.shapes.small
-    val tile = Modifier.size(44.dp).clip(shape)
-    val id = avatarDrawable(bot.avatar)
+internal fun BotFace(name: String, avatar: String?, size: Dp = 44.dp, description: String? = null) {
+    val tile = Modifier.size(size).clip(if (size < 44.dp) RoundedCornerShape(8.dp) else MaterialTheme.shapes.small)
+    val id = avatarDrawable(avatar)
     if (id != null) {
-        Image(painterResource(id), contentDescription = null, modifier = tile, contentScale = ContentScale.Crop)
+        Image(painterResource(id), description, tile, contentScale = ContentScale.Crop)
     } else {
         val colors = MaterialTheme.colorScheme
         Box(tile.background(colors.secondaryContainer), contentAlignment = Alignment.Center) {
-            val name = bot.name.trimStart()
-            val initial = name.codePoints().findFirst().orElse('-'.code)
-            Text(String(Character.toChars(initial)), style = MaterialTheme.typography.titleMedium)
+            val initial = name.trimStart().codePoints().findFirst().orElse('-'.code)
+            Text(String(Character.toChars(initial)), if (description == null) Modifier else Modifier.semantics { contentDescription = description },
+                style = if (size < 44.dp) MaterialTheme.typography.labelLarge else MaterialTheme.typography.titleMedium)
         }
     }
 }

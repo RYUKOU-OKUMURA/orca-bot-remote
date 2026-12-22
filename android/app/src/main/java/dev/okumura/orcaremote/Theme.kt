@@ -1,26 +1,49 @@
 package dev.okumura.orcaremote
 
+import androidx.compose.animation.core.FiniteAnimationSpec
+import androidx.compose.animation.core.LinearOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Button
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.MotionScheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.ProvideTextStyle
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.launch
 
 // Orca 1.4.266, out/mobile-web/assets/48f50a112c3adef7131b9cb209e7d2ac6d44e71e16a16c832b65052a67ddfe0d.js
 private val DarkColors = darkColorScheme(
@@ -105,6 +128,49 @@ internal fun OrcaTheme(content: @Composable () -> Unit) {
         shapes = OrcaShapes,
         content = content,
     )
+}
+
+/** Sheets arrive in 300ms slowing down and leave in 200ms; everything inside them keeps the app's own motion. */
+private object SheetMotion : MotionScheme by MotionScheme.standard() {
+    override fun <T> defaultSpatialSpec(): FiniteAnimationSpec<T> = tween(300, easing = LinearOutSlowInEasing)
+    override fun <T> fastEffectsSpec(): FiniteAnimationSpec<T> = tween(200)
+}
+
+/**
+ * The app's bottom sheet: as tall as its content, never over the status bar, and scrolling once it is full.
+ * [content] gets a way to slide the sheet out before doing what comes next.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun OrcaSheet(close: () -> Unit, content: @Composable ColumnScope.(leave: (then: () -> Unit) -> Unit) -> Unit) {
+    val state = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val scope = rememberCoroutineScope()
+    val colors = MaterialTheme.colorScheme
+    MaterialTheme(colors, SheetMotion, MaterialTheme.shapes, MaterialTheme.typography) {
+        ModalBottomSheet(
+            onDismissRequest = close,
+            modifier = Modifier.statusBarsPadding().padding(top = 24.dp),
+            sheetState = state,
+            containerColor = colors.surface,
+            scrimColor = Color.Black.copy(alpha = if (isSystemInDarkTheme()) 0.6f else 0.32f),
+            dragHandle = {
+                Box(Modifier.height(20.dp), contentAlignment = Alignment.Center) {
+                    Box(Modifier.size(32.dp, 4.dp).background(colors.outline, CircleShape))
+                }
+            },
+        ) {
+            ProvideTextStyle(MaterialTheme.typography.bodyLarge) {
+                Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
+                    content { then ->
+                        scope.launch { state.hide() }.invokeOnCompletion {
+                            close()
+                            then()
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 /** Every button in the app shares one height so stacked choices, forms and the composer line up. */

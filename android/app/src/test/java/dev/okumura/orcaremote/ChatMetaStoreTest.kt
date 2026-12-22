@@ -41,6 +41,17 @@ class ChatMetaStoreTest {
         assertTrue(meta.unread(bot.copy(lastActivityAt = 30)))
     }
 
+    @Test fun facesAreKeptAcrossStartsAndABotWithoutOneIsNotUnknown() {
+        val saved = mutableMapOf<String, BotMeta>()
+        val meta = ChatMetaStore(emptyMap()) { name, value -> saved[name] = value }
+        assertNull(meta.avatar("B"))
+        meta.observeFaces(listOf(bot.copy(avatar = "mascot:A1"), bot.copy(name = "C")))
+        val reopened = ChatMetaStore(saved) { _, _ -> fail("Nothing changed") }
+        assertEquals("mascot:A1", reopened.avatar("B"))
+        assertEquals("", reopened.avatar("C"))
+        reopened.observeFaces(listOf(bot.copy(avatar = "mascot:A1")))
+    }
+
     @Test fun newBotAfterAnEmptyBaselineIsUnread() {
         val meta = ChatMetaStore(emptyMap()) { _, _ -> }
         meta.observeBots(emptyList())
