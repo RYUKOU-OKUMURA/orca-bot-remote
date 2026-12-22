@@ -331,6 +331,12 @@ internal class AnswerSheetModel(
         readAhead()
     }
 
+    /** For the owner's second try at [item], which must not depend on the list: that may go on failing. */
+    suspend fun readAgain(item: ItemRef) {
+        read(item)
+        load()
+    }
+
     /** Reads what the item in front asks, and the one after it. */
     private fun readAhead() {
         val here = (target ?: place)?.item
@@ -691,7 +697,7 @@ private fun QuestionPage(
     }
     val card = sheet.card(page.item)
     val error = card?.error
-    val retry = rememberRetry(error) { sheet.load() }
+    val retry = rememberRetry(error) { sheet.readAgain(page.item) }
     // None for a page that its item no longer has, until the sheet has left it.
     val detail = card?.detail?.takeIf { page.question < sheet.questions(page.item) }
     val asks = detail?.question?.questions?.getOrNull(page.question)?.prompt ?: sheet.title(page.item)

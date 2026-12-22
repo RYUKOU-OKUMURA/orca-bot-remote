@@ -39,6 +39,7 @@ class AnswerSheetTest {
     private var listGate = CompletableDeferred(Unit)
     private var itemGate = CompletableDeferred(Unit)
     private var failing: ApiError? = null
+    private var listFailing: ApiError? = null
 
     private val a = ItemRef("GBP投稿", 12)
     private val b = ItemRef("整体院発信", 31)
@@ -59,7 +60,7 @@ class AnswerSheetTest {
     private fun source(connection: Connection = home) = AnswerSource(
         connection,
         // As the server knew it when it was asked, however long the reply takes.
-        items = { waiting.toList().also { listGate.await(); failing?.let { throw ApiFailure(it) } } },
+        items = { waiting.toList().also { listGate.await(); (listFailing ?: failing)?.let { throw ApiFailure(it) } } },
         item = { item ->
             read += item
             itemGate.await()
@@ -784,6 +785,20 @@ class AnswerSheetTest {
         sheet.load()
         assertNotNull(sheet.card(a)?.detail)
         assertEquals("1 / 3", sheet.label)
+    }
+
+    @Test
+    fun questionCanBeReadAgainWhileTheListGoesOnFailing() = runTest(dispatcher) {
+        three()
+        failing = ApiError.TIMEOUT
+        listFailing = ApiError.CONNECTION
+        val sheet = sheet().opened(a)
+        assertEquals(ApiError.TIMEOUT, sheet.card(a)?.error)
+        failing = null
+        sheet.readAgain(a)
+        assertNull(sheet.card(a)?.error)
+        sheet.answer(AnswerPage(a), "はい", 5_000)
+        assertEquals("a1", sheet.outbox.shown?.answer?.questionId)
     }
 
     @Test
