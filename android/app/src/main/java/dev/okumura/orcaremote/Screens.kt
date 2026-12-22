@@ -389,7 +389,7 @@ internal fun HomeScreen(
         openTaskCount.refresh()
     }
     val rows = rememberLazyListState()
-    RememberReplies(meta, rows, covered = sheet.open) { bots.data?.bots.orEmpty() }
+    RememberReplies(meta, rows, covered = { sheet.open }) { bots.data?.bots.orEmpty() }
     val snackbar = remember { SnackbarHostState() }
     LaunchedEffect(showSuccess) {
         if (showSuccess) {

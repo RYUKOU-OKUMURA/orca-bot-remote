@@ -27,6 +27,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -37,8 +38,11 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.LifecycleStartEffect
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
@@ -95,15 +99,23 @@ internal fun LazyListLayoutInfo.wholeRows(bots: List<Bot>): List<Bot> {
     return bots.filter { botKey(it) in whole }
 }
 
-/** Has [meta] remember which replies of [bots] the owner saw in [rows], unless something is [covered] over them. */
+/**
+ * Has [meta] remember which replies of [bots] the owner saw in [rows], unless something is [covered] over them. What comes in while
+ * the app or this screen is being left was not seen.
+ */
 @Composable
-internal fun RememberReplies(meta: ChatMetaStore, rows: LazyListState, covered: Boolean, bots: () -> List<Bot>) {
+internal fun RememberReplies(meta: ChatMetaStore, rows: LazyListState, covered: () -> Boolean, bots: () -> List<Bot>) {
     val replies = viewModel { ShownReplies(meta) }
-    LaunchedEffect(replies, rows, covered) {
-        if (!covered) snapshotFlow { rows.layoutInfo.wholeRows(bots()) }.collectLatest {
-            // Not the ones that only rush past.
-            delay(100)
-            replies.show(it)
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(replies, rows, lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            snapshotFlow { if (covered()) emptyList() else rows.layoutInfo.wholeRows(bots()) }.collectLatest {
+                // Not the ones that only rush past.
+                delay(100)
+                // Nor those that a link leads away from as the app comes back: it does so after the first frame, which may be yet to come.
+                repeat(2) { withFrameNanos {} }
+                replies.show(it)
+            }
         }
     }
     val activity = LocalActivity.current
