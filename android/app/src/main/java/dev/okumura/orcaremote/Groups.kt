@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -193,6 +194,9 @@ internal class GroupChat(
         private set
     var sendError by mutableStateOf<ApiError?>(null)
         private set
+    /** Arrived, but not in the page on screen yet. */
+    var sent by mutableStateOf(emptyList<GroupOperation>())
+        private set
 
     val needsConfirm: Boolean get() = data.let { it != null && (it.addressee != addressee || conflicted) }
     val canConfirm: Boolean
@@ -218,8 +222,11 @@ internal class GroupChat(
         loading = !quiet
         try {
             val started = ++loadsStarted
+            val arrived = sent
             val page = fetch()
             data = page
+            // A read that began before a send may not know it yet.
+            sent = sent.filter { op -> op !in arrived && page.messages.none { it.id == op.messageId } }
             loadError = null
             if (addressee == null) pin(page.addressee)
             if (conflicted && started > conflictMark) refreshedAfterConflict = true
@@ -305,7 +312,9 @@ internal class GroupChat(
                 checkedSinceAttempt = false
                 if (failure == null) {
                     settle(op)
-                    load(afterCurrent = true)
+                    sent = sent + op
+                    // On its own: a read can take a minute, and the owner may go on writing.
+                    viewModelScope.launch { load(afterCurrent = true) }
                     return@launch
                 }
                 sendError = failure.error
@@ -408,12 +417,15 @@ internal fun GroupScreen(api: OrcaApi, meta: ChatMetaStore, groupId: String, nam
             if (data == null) Box(body, Alignment.Center) {
                 if (loadError == null) CircularProgressIndicator() else LoadError(loadError, retry.busy, settings, Modifier, retry.run)
             } else ChatList(
-                listState, messages.firstOrNull { it.role != "owner" }?.id, empty = messages.isEmpty() && operation == null, body,
+                listState, messages.firstOrNull { it.role != "owner" }?.id, empty = messages.isEmpty() && operation == null && chat.sent.isEmpty(), body,
                 end = { Spacer(Modifier.height(OrcaGap)) },
             ) {
                 if (operation != null) item("operation") {
                     PendingBubble(PendingMessage(operation.text, emptyList()),
                         if (chat.sending) PendingState.SENDING else PendingState.UNCERTAIN, null)
+                }
+                items(chat.sent.asReversed()) {
+                    PendingBubble(PendingMessage(it.text, emptyList()), PendingState.SENT, if (loadError != null) "会話の更新に失敗" else null)
                 }
                 itemsIndexed(messages, key = { _, message -> message.id }) { index, message ->
                     if (message.role == "owner") Spoken("あなた") { OwnerBubble(message.text) }

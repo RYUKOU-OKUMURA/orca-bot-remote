@@ -337,6 +337,43 @@ class GroupChatTest {
         assertEquals(2, posts.size)
     }
 
+    @Test
+    fun aSendThatArrivedFreesTheBoxWhileTheReadsAroundItHang() {
+        val chat = chat().loaded(page(3))
+        chat.refresh() // Under way before the send, and not answered yet.
+        main.scheduler.runCurrent()
+        chat.edit("全員へ")
+        chat.send()
+        main.scheduler.runCurrent()
+        assertFalse(chat.sending)
+        assertNull(stored)
+        assertEquals("", chat.draft)
+        assertEquals(posts, chat.sent)
+
+        // That earlier read may not know the message yet: it stays on screen until the read after the send is in.
+        pages.trySend(page(3))
+        main.scheduler.runCurrent()
+        assertEquals(posts, chat.sent)
+        chat.edit("次")
+        assertTrue(chat.canSend)
+        pages.trySend(page(3, "id-1"))
+        main.scheduler.runCurrent()
+        assertTrue(chat.sent.isEmpty())
+    }
+
+    @Test
+    fun aSentMessageIsNeverShownTwice() {
+        val chat = chat().loaded(page(3))
+        chat.refresh()
+        main.scheduler.runCurrent()
+        chat.edit("全員へ")
+        chat.send()
+        main.scheduler.runCurrent()
+        pages.trySend(page(3, "id-1")) // The read from before the send already has it.
+        main.scheduler.runCurrent()
+        assertTrue(chat.sent.isEmpty())
+    }
+
     private fun uncertain(text: String = "全員へ"): GroupOperation {
         outcome = ApiError.UNKNOWN_RESULT
         chat().loaded(page(3)).apply { edit(text); send() }
