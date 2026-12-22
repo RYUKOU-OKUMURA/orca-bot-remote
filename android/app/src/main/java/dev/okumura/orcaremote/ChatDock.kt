@@ -278,6 +278,8 @@ internal fun ChatInput(
                     Box {
                         if (value.text.isEmpty()) Text(label, color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis,
                             style = MaterialTheme.typography.bodyLarge)
+                        // Still read out once it holds text. On the field itself the name would replace that text.
+                        else Box(Modifier.matchParentSize().semantics { contentDescription = label })
                         field()
                     }
                 }

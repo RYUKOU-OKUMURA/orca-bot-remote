@@ -194,10 +194,10 @@ internal fun WorkingLine(text: String) = Row(
         style = MaterialTheme.typography.bodyMedium)
 }
 
-/** A message with the space above it. The side it stands on shows who speaks, so [speaker] is only read out. */
+/** A message with the space above it. The side it stands on shows who speaks, so [speaker] is only read out, by that space: a finger can find it. */
 @Composable
-internal fun Spoken(speaker: String, content: @Composable () -> Unit) = Column(Modifier.fillMaxWidth().padding(top = MessageGap - 1.dp)) {
-    Box(Modifier.fillMaxWidth().height(1.dp).semantics { contentDescription = speaker })
+internal fun Spoken(speaker: String, content: @Composable () -> Unit) = Column(Modifier.fillMaxWidth()) {
+    Box(Modifier.fillMaxWidth().height(MessageGap).semantics { contentDescription = speaker })
     content()
 }
 
