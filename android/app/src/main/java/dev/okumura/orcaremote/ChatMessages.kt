@@ -220,7 +220,7 @@ internal fun OwnerBubble(text: String, status: String? = null, failed: Boolean =
 
 /** What pressing a reply does. Text without one is selectable in place. */
 internal class ReplyPress(val copy: (finger: Offset?) -> Unit, val pickRange: () -> Unit) {
-    /** The touch began on words. A link among them takes it too, but a long press still means the whole reply. */
+    /** The touch began on words or a diagram. A link or the diagram takes it too, but a long press still means the whole reply. */
     var onWords = false
 }
 
@@ -271,13 +271,13 @@ internal fun Reply(text: String, pickRange: (String) -> Unit, images: (@Composab
     finger?.let { PickRangeButton(it, { finger = null }, press.pickRange) }
 }
 
-/** For each text in a reply: how a screen reader does it, and where a long press outranks a link. */
+/** For each text and diagram in a reply: how a screen reader does it, and where a long press outranks what a tap opens. */
 internal fun Modifier.replyWords(press: ReplyPress) = semantics {
     onLongClick("全文をコピー") { press.copy(null); true }
     customActions = listOf(CustomAccessibilityAction("範囲を選ぶ") { press.pickRange(); true })
 }.pointerInput(press) {
     awaitEachGesture {
-        // Asked before the links; a touch that only stops a fling is already used up by then.
+        // Asked before what a tap opens; a touch that only stops a fling is already used up by then.
         awaitFirstDown(pass = PointerEventPass.Initial)
         press.onWords = true
     }
@@ -291,7 +291,7 @@ private fun Modifier.replyPress(press: ReplyPress): Modifier {
         awaitEachGesture {
             press.onWords = false
             val down = awaitFirstDown(requireUnconsumed = false)
-            // A code block's own copy button and a diagram keep their touch.
+            // A code block's own copy button keeps its touch.
             if (down.isConsumed && !press.onWords) return@awaitEachGesture
             val held = awaitLongPressOrCancellation(down.id) ?: return@awaitEachGesture
             press.copy(place[0]?.localToWindow(held.position))

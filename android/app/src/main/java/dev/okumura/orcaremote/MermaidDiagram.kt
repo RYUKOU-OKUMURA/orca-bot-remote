@@ -66,8 +66,8 @@ internal fun MermaidDiagram(source: String) {
                 measuredHeights.put(input, height)
             }
         }
-        Box(Modifier.matchParentSize().semantics { contentDescription = "Mermaid 図を拡大" }
-            .clickable(role = Role.Button) { expanded = true })
+        Box(Modifier.matchParentSize().then(LocalReplyPress.current?.let { Modifier.replyWords(it) } ?: Modifier)
+            .semantics { contentDescription = "Mermaid 図を拡大" }.clickable(role = Role.Button) { expanded = true })
     }
     if (expanded) {
         Dialog(onDismissRequest = { expanded = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {

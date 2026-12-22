@@ -131,7 +131,9 @@ private fun MarkdownChildren(parent: Node) {
                 }
             }
             is ThematicBreak -> HorizontalDivider(color = colors.outlineVariant)
-            is FencedCodeBlock -> if (block.isMermaid) MermaidDiagram(block.literal) else CodeBlock(block.literal, block.language)
+            // A picture has nothing to select, so there its source stands instead.
+            is FencedCodeBlock -> if (block.isMermaid && !LocalSharedSelection.current) MermaidDiagram(block.literal)
+                else CodeBlock(block.literal, block.language)
             is IndentedCodeBlock -> CodeBlock(block.literal, "")
             is TableBlock -> MarkdownTable(block)
             else -> InlineText(block)
