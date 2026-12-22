@@ -141,10 +141,20 @@ internal fun dockSlot(
 
 /** How far the line's box reaches down behind the message box, so it also fills that box's rounded corners. */
 internal val SlotTuck = 24.dp
-private val SlotShape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+internal val SlotShape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
 
 /** The height of a [SlotLine] with three rows of text. */
 private val SlotLineMax = 88.dp
+
+/** [line] comes in 250ms and goes in 200, still drawn while it does. */
+@Composable
+internal fun <T : Any> SlidingLine(line: T?, content: @Composable (T) -> Unit) {
+    var last by remember { mutableStateOf(line) }
+    if (line != null) last = line
+    AnimatedVisibility(line != null, enter = expandVertically(tween(250), Alignment.Top), exit = shrinkVertically(tween(200), Alignment.Top)) {
+        last?.let { content(it) }
+    }
+}
 
 /**
  * The message box with [slot] on top; [panel] takes its place. Neither ever pushes the box off a small screen.
@@ -156,18 +166,14 @@ internal fun ChatDock(
     slot: DockSlot?, busy: Boolean, act: (SlotAction) -> Unit, covered: MutableIntState, openWaiting: (DockSlot.Waiting) -> Unit = {},
     panel: (@Composable () -> Unit)? = null, input: @Composable () -> Unit,
 ) {
-    // Still drawn while it slides away.
-    var last by remember { mutableStateOf(slot) }
-    if (slot != null) last = slot
     Layout(
         contents = listOf(
             {
                 if (panel != null) panel()
-                else AnimatedVisibility(slot != null, enter = expandVertically(tween(250), Alignment.Top), exit = shrinkVertically(tween(200), Alignment.Top)) {
-                    when (val shown = last) {
+                else SlidingLine(slot) { shown ->
+                    when (shown) {
                         is DockSlot.Notice -> SlotPanel { SlotLines(shown, busy, act) }
                         is DockSlot.Waiting -> WaitingLine(shown) { openWaiting(shown) }
-                        null -> Unit
                     }
                 }
             },

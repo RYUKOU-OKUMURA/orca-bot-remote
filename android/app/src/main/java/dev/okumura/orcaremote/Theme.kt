@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -19,6 +20,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.Button
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -30,6 +32,7 @@ import androidx.compose.material3.MotionScheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.ProvideTextStyle
 import androidx.compose.material3.Shapes
+import androidx.compose.material3.SheetState
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
@@ -140,6 +143,34 @@ private object SheetMotion : MotionScheme by MotionScheme.standard() {
     override fun <T> fastEffectsSpec(): FiniteAnimationSpec<T> = tween(200)
 }
 
+/** What every bottom sheet shares: its motion, and the dark behind it. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun SheetFrame(
+    state: SheetState, close: () -> Unit, modifier: Modifier = Modifier, container: Color = MaterialTheme.colorScheme.surface,
+    handle: (@Composable () -> Unit)? = { SheetHandle() }, insets: @Composable () -> WindowInsets = { BottomSheetDefaults.modalWindowInsets },
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    MaterialTheme(colors, SheetMotion, MaterialTheme.shapes, MaterialTheme.typography) {
+        ModalBottomSheet(
+            onDismissRequest = close,
+            modifier = modifier,
+            sheetState = state,
+            containerColor = container,
+            contentColor = colors.onSurface,
+            scrimColor = Color.Black.copy(alpha = if (isSystemInDarkTheme()) 0.6f else 0.32f),
+            dragHandle = handle,
+            contentWindowInsets = insets,
+        ) { ProvideTextStyle(MaterialTheme.typography.bodyLarge) { content() } }
+    }
+}
+
+@Composable
+internal fun SheetHandle() = Box(Modifier.height(20.dp), contentAlignment = Alignment.Center) {
+    Box(Modifier.size(32.dp, 4.dp).background(MaterialTheme.colorScheme.outline, CircleShape))
+}
+
 /**
  * The app's bottom sheet: as tall as its content, never over the status bar, and scrolling once it is full.
  * [content] gets a way to slide the sheet out before doing what comes next.
@@ -151,30 +182,14 @@ internal fun OrcaSheet(close: () -> Unit, content: @Composable ColumnScope.(leav
     val scope = rememberCoroutineScope()
     // A second press while the sheet slides out must not do it twice.
     var leaving by remember { mutableStateOf(false) }
-    val colors = MaterialTheme.colorScheme
-    MaterialTheme(colors, SheetMotion, MaterialTheme.shapes, MaterialTheme.typography) {
-        ModalBottomSheet(
-            onDismissRequest = close,
-            modifier = Modifier.statusBarsPadding().padding(top = 24.dp),
-            sheetState = state,
-            containerColor = colors.surface,
-            scrimColor = Color.Black.copy(alpha = if (isSystemInDarkTheme()) 0.6f else 0.32f),
-            dragHandle = {
-                Box(Modifier.height(20.dp), contentAlignment = Alignment.Center) {
-                    Box(Modifier.size(32.dp, 4.dp).background(colors.outline, CircleShape))
-                }
-            },
-        ) {
-            ProvideTextStyle(MaterialTheme.typography.bodyLarge) {
-                Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
-                    content { then ->
-                        if (!leaving) {
-                            leaving = true
-                            scope.launch { state.hide() }.invokeOnCompletion {
-                                close()
-                                then()
-                            }
-                        }
+    SheetFrame(state, close, Modifier.statusBarsPadding().padding(top = 24.dp)) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
+            content { then ->
+                if (!leaving) {
+                    leaving = true
+                    scope.launch { state.hide() }.invokeOnCompletion {
+                        close()
+                        then()
                     }
                 }
             }

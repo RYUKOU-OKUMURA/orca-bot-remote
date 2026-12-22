@@ -1,0 +1,545 @@
+package dev.okumura.orcaremote
+
+import androidx.lifecycle.SavedStateHandle
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class AnswerSheetTest {
+    private val dispatcher = UnconfinedTestDispatcher()
+    @Before fun setMain() = Dispatchers.setMain(dispatcher)
+    @After fun resetMain() = Dispatchers.resetMain()
+
+    private val home = requireNotNull(Connection.parse("https://a.example", "t"))
+    private val posted = mutableListOf<Answer>()
+    private var refused: ApiError? = null
+
+    /** The server: what waits, newest first, and what each item asks. */
+    private val waiting = mutableListOf<PendingItem>()
+    private val details = mutableMapOf<ItemRef, ItemDetail>()
+    private val read = mutableListOf<ItemRef>()
+    private var listGate = CompletableDeferred(Unit)
+    private var itemGate = CompletableDeferred(Unit)
+    private var failing: ApiError? = null
+
+    private val a = ItemRef("GBP投稿", 12)
+    private val b = ItemRef("整体院発信", 31)
+    private val c = ItemRef("メール秘書", 8)
+
+    private fun ask(prompt: String, vararg labels: String) = AskQuestion(prompt, labels.map { AskOption(it) })
+    private fun put(item: ItemRef, id: String?, vararg asks: AskQuestion, at: Int = waiting.size) {
+        waiting.removeAll { it.bot == item.bot && it.number == item.number }
+        waiting.add(at.coerceAtMost(waiting.size), PendingItem(item.bot, item.number, "件${item.number}", "needs_you", "chat${item.number}", questionId = id))
+        details[item] = ItemDetail(item.bot, item.number, "件${item.number}", "needs_you", "chat${item.number}",
+            question = Question("本文", asks.flatMap { q -> q.options.map { it.label } }, id, questions = asks.toList()))
+    }
+    private fun close(item: ItemRef) {
+        waiting.removeAll { it.bot == item.bot && it.number == item.number }
+        details[item] = ItemDetail(item.bot, item.number, "件${item.number}", "in_progress")
+    }
+
+    private fun source(connection: Connection = home) = AnswerSource(
+        connection,
+        items = { listGate.await(); failing?.let { throw ApiFailure(it) }; waiting.toList() },
+        item = { item ->
+            read += item
+            itemGate.await()
+            failing?.let { throw ApiFailure(it) }
+            details[item] ?: throw ApiFailure(ApiError.NOT_FOUND)
+        },
+        explain = { SheetExit.Conversation(MainBotName, "home", "Home Chat") },
+    )
+
+    private fun TestScope.outbox() = Outbox(CoroutineScope(dispatcher), { dispatcher.scheduler.currentTime },
+        read = { details[it.item] ?: throw ApiFailure(ApiError.NOT_FOUND) }) { answer ->
+        posted += answer
+        refused?.let { throw ApiFailure(it) }
+        close(answer.item)
+    }
+
+    private fun TestScope.sheet(state: SavedStateHandle = SavedStateHandle(), outbox: Outbox = outbox()) =
+        AnswerSheetModel(state, outbox) { dispatcher.scheduler.currentTime }.apply { use(source()) }
+
+    private suspend fun AnswerSheetModel.opened(item: ItemRef? = null) = apply {
+        open(item)
+        load()
+    }
+
+    /** What the pager does once the page has slid in. */
+    private fun AnswerSheetModel.slide() = target?.let(::arrived)
+    private fun pass(millis: Long) {
+        dispatcher.scheduler.advanceTimeBy(millis)
+        dispatcher.scheduler.runCurrent()
+    }
+    private val AnswerSheetModel.items get() = pages.map { it.item }.distinct()
+    private val AnswerSheetModel.label get() = place?.let { "${number(it.item)} / $total" }
+
+    private fun three() {
+        put(a, "a1", ask("投稿していい？", "はい", "直す"))
+        put(b, "b1", ask("時間は？", "朝9時のまま", "夕方18時"), ask("写真は？", "使う", "使わない"))
+        put(c, "c1", ask("返信は？", "送る"))
+    }
+
+    @Test
+    fun everyAnswerLeadsToTheNextItemAndTheLastOneClosesTheSheet() = runTest(dispatcher) {
+        three()
+        val sheet = sheet().opened(a)
+        assertEquals(listOf(a, b, c), sheet.items)
+        assertEquals("1 / 3", sheet.label)
+        sheet.answer(AnswerPage(a), "はい", 5_000)
+        assertEquals(AnswerPage(b), sheet.target)
+        // The page that slides away takes no second press, and stays until it is gone.
+        sheet.answer(AnswerPage(a), "直す", 5_000)
+        assertEquals(listOf(a, b, c), sheet.items)
+        sheet.slide()
+        assertEquals(listOf(b, c), sheet.items)
+        assertEquals("2 / 3", sheet.label)
+        sheet.answer(AnswerPage(b, 0), "朝9時のまま", 5_000)
+        assertEquals(AnswerPage(b, 1), sheet.target)
+        // A part of an answer sends nothing, not even the one before.
+        assertEquals(emptyList<Answer>(), posted)
+        sheet.slide()
+        sheet.answer(AnswerPage(b, 1), "使う", 5_000)
+        assertEquals(listOf("はい"), posted.map { it.text })
+        sheet.slide()
+        assertEquals("3 / 3", sheet.label)
+        sheet.answer(AnswerPage(c), "送る", 5_000)
+        assertFalse(sheet.open)
+        pass(5_000)
+        assertEquals(listOf("はい", "時間は？ → 朝9時のまま\n写真は？ → 使う", "送る"), posted.map { it.text })
+        assertEquals(listOf("a1", "b1", "c1"), posted.map { it.questionId })
+        assertEquals("朝9時のまま、使う", posted[1].said)
+    }
+
+    @Test
+    fun skippedItemsComeBackAfterTheLastOne() = runTest(dispatcher) {
+        three()
+        val sheet = sheet().opened(a)
+        sheet.moved(AnswerPage(c))
+        assertEquals("3 / 3", sheet.label)
+        sheet.answer(AnswerPage(c), "送る", 5_000)
+        assertEquals(AnswerPage(a), sheet.target)
+        sheet.slide()
+        assertEquals("1 / 3", sheet.label)
+    }
+
+    @Test
+    fun choicesAndOwnWordsMixInOneAnswerAndTakingItBackLeadsToTheLastQuestion() = runTest(dispatcher) {
+        three()
+        val sheet = sheet().opened(b)
+        sheet.write(AnswerPage(b, 0), "朝7時")
+        sheet.answer(AnswerPage(b, 0), sheet.draft(AnswerPage(b, 0)), 5_000)
+        sheet.slide()
+        assertEquals("", sheet.draft(AnswerPage(b, 1)))
+        sheet.write(AnswerPage(b, 1), "先週の写真")
+        sheet.answer(AnswerPage(b, 1), "先週の写真", 5_000)
+        sheet.slide()
+        assertFalse(b in sheet.items)
+        sheet.undo()
+        assertEquals(AnswerPage(b, 1), sheet.target)
+        sheet.slide()
+        assertEquals("朝7時", sheet.chosen(AnswerPage(b, 0)))
+        assertNull(sheet.chosen(AnswerPage(b, 1)))
+        assertEquals("先週の写真", sheet.draft(AnswerPage(b, 1)))
+        pass(60_000)
+        assertEquals(emptyList<Answer>(), posted)
+        // Going back to a question replaces its answer and leads on to the one still open.
+        sheet.moved(AnswerPage(b, 0))
+        sheet.answer(AnswerPage(b, 0), "夕方18時", 5_000)
+        assertEquals(AnswerPage(b, 1), sheet.target)
+        sheet.slide()
+        sheet.answer(AnswerPage(b, 1), "使わない", 5_000)
+        pass(5_000)
+        assertEquals(listOf("時間は？ → 夕方18時\n写真は？ → 使わない"), posted.map { it.text })
+    }
+
+    @Test
+    fun takingBackTheLastAnswerReopensTheSheetWhereItWasGiven() = runTest(dispatcher) {
+        put(b, "b1", ask("時間は？", "朝9時のまま"), ask("写真は？", "使う"))
+        val sheet = sheet().opened()
+        sheet.answer(AnswerPage(b, 0), "朝9時のまま", 5_000)
+        sheet.slide()
+        sheet.answer(AnswerPage(b, 1), "使う", 5_000)
+        assertFalse(sheet.open)
+        sheet.undo()
+        assertTrue(sheet.open)
+        sheet.load()
+        sheet.slide()
+        assertEquals(AnswerPage(b, 1), sheet.place)
+        assertEquals("朝9時のまま", sheet.chosen(AnswerPage(b, 0)))
+    }
+
+    @Test
+    fun oneQuestionOrAnOlderServersTextTakesOwnWordsAsTheyAre() = runTest(dispatcher) {
+        put(a, "a1", ask("投稿していい？", "はい"))
+        put(c, null)
+        val sheet = sheet().opened()
+        sheet.answer(AnswerPage(a), "  ", 5_000)
+        assertNull(sheet.target)
+        sheet.answer(AnswerPage(a), "明日にして\n頼むね", 5_000)
+        sheet.slide()
+        assertEquals(AnswerPage(c), sheet.place)
+        sheet.answer(AnswerPage(c), "いいよ", 5_000)
+        pass(5_000)
+        assertEquals(listOf("明日にして\n頼むね" to "a1", "いいよ" to null), posted.map { it.text to it.questionId })
+    }
+
+    @Test
+    fun answerTheServerWouldRefuseForItsLengthStays() = runTest(dispatcher) {
+        three()
+        val sheet = sheet().opened(b)
+        sheet.answer(AnswerPage(b, 0), "あ".repeat(4_000), 5_000)
+        sheet.slide()
+        sheet.answer(AnswerPage(b, 1), "い".repeat(4_000), 5_000)
+        assertNotNull(sheet.notice)
+        assertEquals(AnswerPage(b, 1), sheet.place)
+        assertNull(sheet.outbox.shown)
+        sheet.answer(AnswerPage(b, 1), "い", 5_000)
+        assertNull(sheet.notice)
+        assertNotNull(sheet.outbox.shown)
+    }
+
+    @Test
+    fun orderHoldsWhileOpenAndNewItemsGoLast() = runTest(dispatcher) {
+        three()
+        val sheet = sheet().opened(b)
+        assertEquals(listOf(a, b, c), sheet.items)
+        assertEquals("2 / 3", sheet.label)
+        val d = ItemRef("朝会", 40)
+        put(d, "d1", ask("始める？", "はい"), at = 0)
+        close(c)
+        // The one in front is answered on the computer meanwhile: it stays for whoever is reading it.
+        close(b)
+        sheet.load()
+        assertEquals(listOf(a, b, d), sheet.items)
+        assertEquals("2 / 4", sheet.label)
+        sheet.moved(AnswerPage(d))
+        assertEquals(listOf(a, d), sheet.items)
+        assertEquals("4 / 4", sheet.label)
+        sheet.close()
+        assertEquals(listOf(d, a), sheet.opened().items)
+    }
+
+    @Test
+    fun onlyThePageInFrontAndTheNextItemAreRead() = runTest(dispatcher) {
+        three()
+        val sheet = sheet().opened(a)
+        assertEquals(listOf(a, b), read)
+        sheet.moved(AnswerPage(b))
+        assertEquals(listOf(a, b, c), read)
+        // Closing forgets them.
+        sheet.close()
+        read.clear()
+        sheet.opened(a)
+        assertEquals(listOf(a, b), read)
+    }
+
+    @Test
+    fun anAnswerGivenBeforeTheListArrivesWaitsForTheRest() = runTest(dispatcher) {
+        three()
+        listGate = CompletableDeferred()
+        val sheet = sheet()
+        sheet.open(a)
+        backgroundScope.launch { sheet.load() }
+        sheet.answer(AnswerPage(a), "はい", 5_000)
+        assertTrue(sheet.open)
+        assertNull(sheet.place)
+        listGate.complete(Unit)
+        runCurrent()
+        assertEquals(AnswerPage(b), sheet.place)
+        assertEquals("2 / 3", sheet.label)
+        assertEquals(listOf(b, c), sheet.items)
+    }
+
+    @Test
+    fun failedAnswerPutsItsItemBackInPlace() = runTest(dispatcher) {
+        three()
+        refused = ApiError.CONNECTION
+        val sheet = sheet().opened(a)
+        sheet.write(AnswerPage(a), "明日にして")
+        sheet.answer(AnswerPage(a), "明日にして", 5_000)
+        sheet.slide()
+        assertEquals(listOf(b, c), sheet.items)
+        pass(5_000)
+        assertEquals(listOf(a, b, c), sheet.items)
+        val failed = requireNotNull(sheet.outbox.shown)
+        assertEquals(OutState.FAILED, failed.state)
+        refused = null
+        sheet.retry(failed)
+        assertEquals(listOf("明日にして", "明日にして"), posted.map { it.text })
+        assertEquals(listOf(b, c), sheet.items)
+    }
+
+    @Test
+    fun lookingAtAFailedAnswerEndsTheFailureAndKeepsTheWords() = runTest(dispatcher) {
+        three()
+        refused = ApiError.CONNECTION
+        val sheet = sheet().opened(a)
+        sheet.write(AnswerPage(a), "明日にして")
+        sheet.answer(AnswerPage(a), "明日にして", 5_000)
+        sheet.slide()
+        pass(5_000)
+        sheet.show(requireNotNull(sheet.outbox.shown))
+        assertNull(sheet.outbox.shown)
+        sheet.slide()
+        assertEquals(AnswerPage(a), sheet.place)
+        assertEquals("明日にして", sheet.draft(AnswerPage(a)))
+    }
+
+    @Test
+    fun answerOfUnknownFateGoesAgainOnlyWhenConfirmed() = runTest(dispatcher) {
+        three()
+        refused = ApiError.UNKNOWN_RESULT
+        val sheet = sheet().opened(a)
+        sheet.answer(AnswerPage(a), "はい", 5_000)
+        sheet.slide()
+        pass(5_000)
+        assertEquals(listOf(a, b, c), sheet.items)
+        // From the line above the message box.
+        sheet.retry(requireNotNull(sheet.outbox.shown))
+        assertEquals("はい", sheet.confirming?.text)
+        sheet.confirm(send = false)
+        assertEquals(1, posted.size)
+        assertTrue(sheet.outbox.unknown(a))
+        // From its own page, here with another answer.
+        sheet.moved(AnswerPage(a))
+        sheet.answer(AnswerPage(a), "直す", 5_000)
+        assertEquals(1, posted.size)
+        assertNull(sheet.target)
+        refused = null
+        sheet.confirm(send = true)
+        assertEquals(listOf("はい", "直す"), posted.map { it.text })
+        assertEquals(AnswerPage(b), sheet.target)
+    }
+
+    @Test
+    fun changedQuestionShowsAnewWithTheOwnersWordsButNotTheirChoices() = runTest(dispatcher) {
+        three()
+        val sheet = sheet().opened(b)
+        sheet.answer(AnswerPage(b, 0), "夕方18時", 5_000)
+        sheet.slide()
+        sheet.write(AnswerPage(b, 1), "先週の写真")
+        put(b, "b2", ask("時間は？", "朝9時のまま"), ask("写真は？", "使う"), ask("題名は？", "おまかせ"), at = 1)
+        sheet.load()
+        sheet.slide()
+        assertNull(sheet.chosen(AnswerPage(b, 0)))
+        assertEquals("先週の写真", sheet.draft(AnswerPage(b, 0)))
+        assertEquals("", sheet.draft(AnswerPage(b, 1)))
+        assertEquals(3, sheet.pages.count { it.item == b })
+    }
+
+    @Test
+    fun refusedAnswerToAChangedQuestionKeepsItsWordsForTheNewOne() = runTest(dispatcher) {
+        three()
+        val sheet = sheet().opened(a)
+        sheet.write(AnswerPage(a), "明日にして")
+        sheet.answer(AnswerPage(a), "明日にして", 5_000)
+        sheet.slide()
+        put(a, "a2", ask("題名を変えた。投稿していい？", "はい"), at = 0)
+        refused = ApiError.CONFLICT
+        pass(5_000)
+        // Until the list names the new question nothing old comes back.
+        assertEquals(listOf(b, c), sheet.items)
+        sheet.load()
+        assertEquals(listOf(a, b, c), sheet.items)
+        sheet.moved(AnswerPage(a))
+        assertEquals("題名を変えた。投稿していい？", sheet.card(a)?.detail?.question?.questions?.single()?.prompt)
+        assertEquals("明日にして", sheet.draft(AnswerPage(a)))
+    }
+
+    @Test
+    fun arrivedWordsDoNotTurnUpInTheItemsNextQuestion() = runTest(dispatcher) {
+        for (id in listOf("a1" to "a2", null to null)) {
+            waiting.clear()
+            put(a, id.first, ask("投稿していい？", "はい"))
+            val sheet = sheet().opened(a)
+            sheet.write(AnswerPage(a), "明日にして")
+            sheet.answer(AnswerPage(a), "明日にして", 5_000)
+            pass(5_000)
+            put(a, id.second, ask("何時にする？", "9時"))
+            pass(60_000)
+            sheet.opened(a)
+            assertEquals(AnswerPage(a), sheet.place)
+            assertEquals("", sheet.draft(AnswerPage(a)))
+            // What is written for the new question is the owner's again.
+            sheet.write(AnswerPage(a), "10時")
+            sheet.close()
+            assertEquals("10時", sheet.opened(a).draft(AnswerPage(a)))
+        }
+    }
+
+    @Test
+    fun workOutlivesTheAppBeingStopped() = runTest(dispatcher) {
+        three()
+        val state = SavedStateHandle()
+        val sheet = sheet(state).opened(b)
+        sheet.answer(AnswerPage(b, 0), "夕方18時", 5_000)
+        sheet.slide()
+        sheet.write(AnswerPage(b, 1), "先週の")
+        val restored = sheet(SavedStateHandle(mapOf("sheet" to state.get<String>("sheet"))))
+        assertTrue(restored.open)
+        restored.load()
+        restored.slide()
+        assertEquals(AnswerPage(b, 1), restored.place)
+        assertEquals("2 / 3", restored.label)
+        assertEquals("夕方18時", restored.chosen(AnswerPage(b, 0)))
+        assertEquals("先週の", restored.draft(AnswerPage(b, 1)))
+        // Another server starts empty, whether the app was stopped in between or not.
+        val other = requireNotNull(Connection.parse("https://b.example", "t"))
+        for (sheetElsewhere in listOf(restored, AnswerSheetModel(SavedStateHandle(mapOf("sheet" to state.get<String>("sheet"))), outbox()))) {
+            sheetElsewhere.use(source(other))
+            assertFalse(sheetElsewhere.open)
+            assertEquals("", sheetElsewhere.opened(b).draft(AnswerPage(b, 1)))
+            assertNull(sheetElsewhere.chosen(AnswerPage(b, 0)))
+        }
+    }
+
+    @Test
+    fun arrivedWordsDoNotComeBackWithTheRestartedApp() = runTest(dispatcher) {
+        for (arrives in listOf(true, false)) {
+            waiting.clear()
+            put(a, "a1", ask("投稿していい？", "はい"))
+            put(b, "b1", ask("時間は？", "朝9時のまま"))
+            refused = ApiError.CONNECTION.takeUnless { arrives }
+            val state = SavedStateHandle()
+            val sheet = sheet(state).opened(a)
+            sheet.write(AnswerPage(a), "明日にして")
+            sheet.answer(AnswerPage(a), "明日にして", 5_000)
+            // Left at once: what is saved knows that the answer was given, not what became of it.
+            val saved = state.get<String>("sheet")
+            sheet.outbox.appLeft(recreating = false)
+            if (arrives) put(a, "a2", ask("何時にする？", "9時"))
+            val restored = sheet(SavedStateHandle(mapOf("sheet" to saved))).opened(a)
+            assertEquals(if (arrives) "" else "明日にして", restored.draft(AnswerPage(a)))
+            // What is written since is the owner's again.
+            restored.write(AnswerPage(a), "10時")
+            put(a, "a3", ask("何曜日にする？", "月曜"))
+            restored.load()
+            assertEquals("10時", restored.draft(AnswerPage(a)))
+        }
+    }
+
+    @Test
+    fun linkToAnItemThatWaitsStaysInTheSheet() = runTest(dispatcher) {
+        three()
+        val sheet = sheet()
+        sheet.open(b, link = true)
+        assertTrue(sheet.open)
+        sheet.load()
+        assertEquals(b, sheet.place?.item)
+        assertEquals(listOf(a, b, c), sheet.items)
+        assertNull(sheet.exit)
+    }
+
+    @Test
+    fun linkToAnItemThatDoesNotWaitGivesWayToItsScreenWhicheverReadTellsFirst() = runTest(dispatcher) {
+        val done = ItemRef("調査", 21)
+        for (first in listOf("list", "item", "missing")) {
+            three()
+            if (first == "missing") details.remove(done) else close(done)
+            listGate = CompletableDeferred()
+            itemGate = CompletableDeferred()
+            val sheet = sheet()
+            sheet.open(done, link = true)
+            backgroundScope.launch { sheet.load() }
+            assertTrue(sheet.open)
+            assertNull(sheet.exit)
+            (if (first == "list") listGate else itemGate).complete(Unit)
+            runCurrent()
+            assertEquals(SheetExit.Item(done), sheet.exit)
+            assertFalse(sheet.open)
+            sheet.exited()
+            listGate.complete(Unit)
+            itemGate.complete(Unit)
+            runCurrent()
+            assertNull(sheet.exit)
+        }
+    }
+
+    @Test
+    fun itemOfTheAppsOwnListThatNoLongerWaitsGivesWayToTheOthers() = runTest(dispatcher) {
+        three()
+        close(a)
+        val sheet = sheet().opened(a)
+        assertNull(sheet.exit)
+        assertEquals(b, sheet.place?.item)
+        assertEquals("1 / 2", sheet.label)
+        close(b)
+        close(c)
+        sheet.close()
+        assertNull(sheet.opened(a).place)
+        assertTrue(sheet.open)
+        assertFalse(sheet.loading)
+    }
+
+    @Test
+    fun linkToAnItemJustAnsweredOpensTheOthers() = runTest(dispatcher) {
+        three()
+        val sheet = sheet().opened(a)
+        sheet.answer(AnswerPage(a), "はい", 5_000)
+        sheet.close()
+        sheet.open(a, link = true)
+        sheet.load()
+        assertEquals(b, sheet.place?.item)
+        assertNull(sheet.exit)
+    }
+
+    @Test
+    fun unreadableListOrItemCanBeReadAgain() = runTest(dispatcher) {
+        three()
+        failing = ApiError.CONNECTION
+        val sheet = sheet().opened()
+        assertEquals(ApiError.CONNECTION, sheet.listError)
+        assertTrue(sheet.loading)
+        failing = null
+        sheet.load()
+        assertNull(sheet.listError)
+        assertEquals(a, sheet.place?.item)
+        sheet.close()
+        failing = ApiError.TIMEOUT
+        sheet.open(a)
+        assertEquals(ApiError.TIMEOUT, sheet.card(a)?.error)
+        failing = null
+        sheet.load()
+        assertNotNull(sheet.card(a)?.detail)
+        assertEquals("1 / 3", sheet.label)
+    }
+
+    @Test
+    fun failedRereadLeavesTheQuestionInFrontToBeAnswered() = runTest(dispatcher) {
+        three()
+        val sheet = sheet().opened(a)
+        failing = ApiError.CONNECTION
+        sheet.load()
+        assertEquals("1 / 3", sheet.label)
+        sheet.answer(AnswerPage(a), "はい", 5_000)
+        assertEquals(b, sheet.target?.item)
+    }
+
+    @Test
+    fun explanationClosesTheSheetForItsChat() = runTest(dispatcher) {
+        three()
+        val sheet = sheet().opened(a)
+        sheet.explain(a)
+        assertFalse(sheet.open)
+        assertEquals(SheetExit.Conversation(MainBotName, "home", "Home Chat"), sheet.exit)
+    }
+}
