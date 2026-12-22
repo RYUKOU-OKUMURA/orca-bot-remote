@@ -271,10 +271,11 @@ internal enum class ChatOpenAction { POP_TO_MAIN, PUSH }
 internal fun chatOpenAction(bot: String, chatId: String, mainChatId: String?, mainInStack: Boolean): ChatOpenAction =
     if (mainInStack && bot == MainBotName && chatId == mainChatId) ChatOpenAction.POP_TO_MAIN else ChatOpenAction.PUSH
 
-/** The chat the main screen shows: the one it already chose, else the one it is about to choose from the server's list. */
-internal suspend fun resolveMainChatId(chosen: String?, fetch: suspend () -> List<Chat>): String? =
+/** The chat the main screen shows: the one it chose, also while the server was asked, else the one it is about to choose from the list. */
+internal suspend fun resolveMainChatId(chosen: () -> String?, fetch: suspend () -> List<Chat>): String? =
     // Offline is no answer, but a screen that closed meanwhile must not be moved any more.
-    chosen ?: runCatching { explainChat(fetch())?.id }.onFailure { currentCoroutineContext().ensureActive() }.getOrNull()
+    chosen() ?: runCatching { explainChat(fetch())?.id }.onFailure { currentCoroutineContext().ensureActive() }.getOrNull()
+        .let { chosen() ?: it }
 
 /** Only the list opened from the main title picks the main screen's chat; board tiles, sharing and tasks open it as usual. */
 internal fun picksInMain(bot: String, pick: Boolean, mainInStack: Boolean): Boolean =

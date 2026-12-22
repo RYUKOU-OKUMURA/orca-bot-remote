@@ -258,12 +258,12 @@ private fun RemoteApp(
     val scope = rememberCoroutineScope()
     // Right after a cold start the main screen may not have chosen its chat yet: ask the server which one it will pick.
     suspend fun chatAction(bot: String, chatId: String): ChatOpenAction {
-        val main = runCatching { nav.getBackStackEntry<MainRoute>() }.getOrNull()
-        val saved = main?.savedStateHandle?.get<String>(MainChatKey)
-        val mainChatId = if (main != null && bot == MainBotName && api != null) {
-            resolveMainChatId(saved) { api.chats(MainBotName).chats }
-        } else saved
-        return chatOpenAction(bot, chatId, mainChatId, main != null)
+        fun main() = runCatching { nav.getBackStackEntry<MainRoute>() }.getOrNull()
+        fun chosen() = main()?.savedStateHandle?.get<String>(MainChatKey)
+        val mainChatId = if (main() != null && bot == MainBotName && api != null) {
+            resolveMainChatId(::chosen) { api.chats(MainBotName).chats }
+        } else chosen()
+        return chatOpenAction(bot, chatId, mainChatId, main() != null)
     }
     // Returns once the chat is in front.
     suspend fun showConversation(bot: String, chatId: String, title: String) {

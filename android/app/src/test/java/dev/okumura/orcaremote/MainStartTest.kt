@@ -40,15 +40,19 @@ class MainStartTest {
     }
 
     @Test fun unchosenMainChatIsResolvedFromTheList() = kotlinx.coroutines.runBlocking {
-        assertEquals("h", resolveMainChatId(null) { listOf(chat("a", false), chat("h", true)) })
-        assertEquals("kept", resolveMainChatId("kept") { error("not asked") })
-        assertEquals(null, resolveMainChatId(null) { error("offline") })
+        val list = listOf(chat("a", false), chat("h", true))
+        assertEquals("h", resolveMainChatId({ null }) { list })
+        assertEquals("kept", resolveMainChatId({ "kept" }) { error("not asked") })
+        assertEquals(null, resolveMainChatId({ null }) { error("offline") })
+        // Picked on the main screen while the server was asked.
+        var picked: String? = null
+        assertEquals("a", resolveMainChatId({ picked }) { list.also { picked = "a" } })
     }
 
     @Test fun aScreenClosedWhileAskingIsNotMovedAnyMore() = runBlocking {
         var moved = false
         val asking = launch(start = CoroutineStart.UNDISPATCHED) {
-            resolveMainChatId(null) { awaitCancellation() }
+            resolveMainChatId({ null }) { awaitCancellation() }
             moved = true
         }
         asking.cancelAndJoin()
