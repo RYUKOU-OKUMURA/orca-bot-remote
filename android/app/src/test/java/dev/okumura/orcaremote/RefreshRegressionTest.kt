@@ -7,6 +7,7 @@ import androidx.compose.runtime.snapshots.Snapshot
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancelChildren
@@ -106,6 +107,25 @@ class RefreshRegressionTest {
         board.load()
         pass(60)
         assertEquals(8, reads)
+    }
+
+    @Test fun whatWasReadCountsFromWhenItWasAskedForAndAFailureChangesNothing() = onMain {
+        val slow = CompletableDeferred<Unit>()
+        var answer: ApiError? = null
+        val model = ScreenModel { slow.await(); answer?.let { throw ApiFailure(it) }; 1 }
+        val before = System.currentTimeMillis()
+        launch { model.load() }
+        runCurrent()
+        val asked = System.currentTimeMillis()
+        // The answer comes at a later time than the question went.
+        while (System.currentTimeMillis() == asked) Unit
+        slow.complete(Unit)
+        runCurrent()
+        assertEquals(1, model.data)
+        assertTrue(model.askedAt in before..asked)
+        answer = ApiError.TIMEOUT
+        model.load()
+        assertTrue(model.askedAt in before..asked)
     }
 
     @Test fun aConversationIsReadFasterFromTheMomentItWorks() = onMain {

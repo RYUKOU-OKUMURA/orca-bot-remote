@@ -58,7 +58,8 @@ class AnswerSheetTest {
 
     private fun source(connection: Connection = home) = AnswerSource(
         connection,
-        items = { listGate.await(); failing?.let { throw ApiFailure(it) }; waiting.toList() },
+        // As the server knew it when it was asked, however long the reply takes.
+        items = { waiting.toList().also { listGate.await(); failing?.let { throw ApiFailure(it) } } },
         item = { item ->
             read += item
             itemGate.await()
@@ -286,6 +287,43 @@ class AnswerSheetTest {
         assertEquals("4 / 4", sheet.label)
         sheet.close()
         assertEquals(listOf(d, a), sheet.opened().items)
+    }
+
+    @Test
+    fun listThatWasOvertakenByANewerOneIsDropped() = runTest(dispatcher) {
+        three()
+        val sheet = sheet().opened(a)
+        val late = CompletableDeferred<Unit>()
+        listGate = late
+        backgroundScope.launch { sheet.load() }
+        pass(10)
+        listGate = CompletableDeferred(Unit)
+        close(c)
+        val d = ItemRef("朝会", 40)
+        put(d, "d1", ask("始める？", "はい"))
+        sheet.load()
+        assertEquals(listOf(a, b, d), sheet.items)
+        late.complete(Unit)
+        assertEquals(listOf(a, b, d), sheet.items)
+    }
+
+    @Test
+    fun listAskedForBeforeAnAnswerArrivedDoesNotBringItsItemBack() = runTest(dispatcher) {
+        // An older server names no question: only the times tell an old list from a new question.
+        put(a, null, ask("投稿していい？", "はい"))
+        put(b, null, ask("時間は？", "朝9時のまま"))
+        val sheet = sheet().opened(a)
+        listGate = CompletableDeferred()
+        backgroundScope.launch { sheet.load() }
+        sheet.answer(AnswerPage(a), "はい", 5_000)
+        sheet.slide()
+        // The reply takes until long after the answer has arrived.
+        pass(20_000)
+        listGate.complete(Unit)
+        assertEquals(listOf(b), sheet.items)
+        put(a, null, ask("何時にする？", "9時"), at = 0)
+        sheet.load()
+        assertEquals(listOf(a, b), sheet.items)
     }
 
     @Test
