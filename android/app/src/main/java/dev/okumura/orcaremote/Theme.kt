@@ -36,7 +36,11 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -145,6 +149,8 @@ private object SheetMotion : MotionScheme by MotionScheme.standard() {
 internal fun OrcaSheet(close: () -> Unit, content: @Composable ColumnScope.(leave: (then: () -> Unit) -> Unit) -> Unit) {
     val state = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val scope = rememberCoroutineScope()
+    // A second press while the sheet slides out must not do it twice.
+    var leaving by remember { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
     MaterialTheme(colors, SheetMotion, MaterialTheme.shapes, MaterialTheme.typography) {
         ModalBottomSheet(
@@ -162,9 +168,12 @@ internal fun OrcaSheet(close: () -> Unit, content: @Composable ColumnScope.(leav
             ProvideTextStyle(MaterialTheme.typography.bodyLarge) {
                 Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
                     content { then ->
-                        scope.launch { state.hide() }.invokeOnCompletion {
-                            close()
-                            then()
+                        if (!leaving) {
+                            leaving = true
+                            scope.launch { state.hide() }.invokeOnCompletion {
+                                close()
+                                then()
+                            }
                         }
                     }
                 }
