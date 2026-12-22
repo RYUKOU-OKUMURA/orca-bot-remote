@@ -466,9 +466,11 @@ internal class AnswerSheetModel(
     }
 
     fun confirm(send: Boolean) {
-        val answer = confirming
+        val (answer, earlier) = doubted ?: return
         doubted = null
-        if (send && answer != null) resend(answer)
+        // The token may have been put right while the owner was asked.
+        val connection = outbox.current(earlier)?.answer?.connection ?: return
+        if (send) resend(answer.copy(connection = connection))
     }
 
     private fun resend(answer: Answer) {

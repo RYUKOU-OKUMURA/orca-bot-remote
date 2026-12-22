@@ -445,6 +445,24 @@ class AnswerSheetTest {
     }
 
     @Test
+    fun confirmedAnswerGoesWithTheTokenInUseByThen() = runTest(dispatcher) {
+        three()
+        refused = ApiError.UNKNOWN_RESULT
+        val sheet = sheet().opened(a)
+        sheet.answer(AnswerPage(a), "はい", 5_000)
+        sheet.slide()
+        pass(5_000)
+        sheet.moved(AnswerPage(a))
+        sheet.answer(AnswerPage(a), "直す", 5_000)
+        assertNotNull(sheet.confirming)
+        val renewed = requireNotNull(Connection.parse("https://a.example", "new"))
+        sheet.outbox.use(renewed)
+        sheet.use(source(renewed))
+        sheet.confirm(send = true)
+        assertEquals(listOf(home to "はい", renewed to "直す"), posted.map { it.connection to it.text })
+    }
+
+    @Test
     fun lookingAtAFailedAnswerEndsTheFailureAndKeepsTheWords() = runTest(dispatcher) {
         three()
         refused = ApiError.CONNECTION
