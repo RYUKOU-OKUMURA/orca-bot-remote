@@ -450,18 +450,58 @@ class AnswerSheetTest {
 
     @Test
     fun changedQuestionShowsAnewWithTheOwnersWordsButNotTheirChoices() = runTest(dispatcher) {
+        // As many questions as before, or fewer than the page in front would need.
+        for (new in listOf(arrayOf(ask("時間は？", "朝9時のまま"), ask("写真は？", "使う"), ask("題名は？", "おまかせ")), arrayOf(ask("全部まかせる？", "はい")))) {
+            three()
+            val sheet = sheet().opened(b)
+            sheet.answer(AnswerPage(b, 0), "夕方18時", 5_000)
+            sheet.slide()
+            sheet.write(AnswerPage(b, 1), "先週の写真")
+            assertNull(sheet.notice)
+            put(b, "b2", *new, at = 1)
+            itemGate = CompletableDeferred()
+            sheet.load()
+            // The page stays in front of the others while its item is read again.
+            assertEquals(listOf(a, b, b, c), sheet.pages.map { it.item })
+            assertEquals(AnswerPage(b, 1), sheet.place)
+            itemGate.complete(Unit)
+            // The words stand with the first question, so the sheet goes there and says why.
+            assertEquals(AnswerPage(b, 0), sheet.target)
+            sheet.slide()
+            assertEquals("質問が変わりました", sheet.notice)
+            assertNull(sheet.chosen(AnswerPage(b, 0)))
+            assertEquals("先週の写真", sheet.draft(AnswerPage(b, 0)))
+            assertEquals("", sheet.draft(AnswerPage(b, 1)))
+            assertEquals(new.size, sheet.pages.count { it.item == b })
+            // It is still true while they go on writing, and no longer once they have answered.
+            sheet.write(AnswerPage(b, 0), "先週の写真で")
+            assertEquals("質問が変わりました", sheet.notice)
+            sheet.answer(AnswerPage(b, 0), "先週の写真で", 5_000)
+            sheet.slide()
+            assertNull(sheet.notice)
+            sheet.close()
+        }
+    }
+
+    @Test
+    fun changedQuestionOfAnotherItemIsToldWhenTheOwnerGetsThere() = runTest(dispatcher) {
         three()
         val sheet = sheet().opened(b)
-        sheet.answer(AnswerPage(b, 0), "夕方18時", 5_000)
-        sheet.slide()
-        sheet.write(AnswerPage(b, 1), "先週の写真")
-        put(b, "b2", ask("時間は？", "朝9時のまま"), ask("写真は？", "使う"), ask("題名は？", "おまかせ"), at = 1)
+        // Nothing written, and nothing chosen: nothing to tell.
+        put(b, "b2", ask("時間は？", "朝9時のまま"), ask("写真は？", "使う"), at = 1)
         sheet.load()
+        assertNull(sheet.notice)
+        // Only chosen.
+        sheet.answer(AnswerPage(b, 0), "朝9時のまま", 5_000)
         sheet.slide()
-        assertNull(sheet.chosen(AnswerPage(b, 0)))
-        assertEquals("先週の写真", sheet.draft(AnswerPage(b, 0)))
-        assertEquals("", sheet.draft(AnswerPage(b, 1)))
-        assertEquals(3, sheet.pages.count { it.item == b })
+        sheet.moved(AnswerPage(a))
+        put(b, "b3", ask("時間は？", "朝10時"), ask("写真は？", "使う"), at = 1)
+        sheet.load()
+        assertNull(sheet.notice)
+        sheet.moved(AnswerPage(b))
+        assertEquals("質問が変わりました", sheet.notice)
+        sheet.moved(AnswerPage(c))
+        assertNull(sheet.notice)
     }
 
     @Test

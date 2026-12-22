@@ -130,6 +130,8 @@ internal data class Work(
     val drafts: Map<Int, String> = emptyMap(),
     /** The app was stopped after this had been given as an answer. */
     val given: Boolean = false,
+    /** It was begun for a question that has been replaced since, and the owner has not answered the new one yet. */
+    val changed: Boolean = false,
 )
 
 /** An item's question as read for its page. [questionId] is the one that an answer given there names. */
@@ -189,7 +191,12 @@ internal class AnswerSheetModel(
 
     /** Opened by a link, which does not know whether its item waits. */
     private var linked: ItemRef? = null
-    var notice by mutableStateOf<String?>(null)
+
+    /** What the owner has to know before they answer the page in front, or what stopped them. */
+    var notice: String?
+        get() = stopped ?: "質問が変わりました".takeIf { works.any { it.changed && it.item == (target ?: place)?.item } }
+        set(value) { stopped = value }
+    private var stopped by mutableStateOf<String?>(null)
 
     /** An answer that is ready to go, with the earlier try that may have arrived. */
     private var doubted by mutableStateOf<Pair<Answer, Outgoing>?>(null)
@@ -216,8 +223,14 @@ internal class AnswerSheetModel(
     fun draft(page: AnswerPage) = works.firstOrNull { it.item == page.item }?.drafts?.get(page.question).orEmpty()
 
     val pages: List<AnswerPage>
-        get() = order.filter { it == place?.item || it == target?.item || remains(it) }
-            .flatMap { item -> List(questions(item)) { AnswerPage(item, it) } }
+        get() {
+            // Also while its item is read again, which may then ask less than before.
+            val kept = listOfNotNull(place, target)
+            return order.filter { item -> kept.any { it.item == item } || remains(item) }.flatMap { item ->
+                val last = kept.filter { it.item == item }.maxOfOrNull { it.question } ?: 0
+                List(maxOf(questions(item), last + 1)) { AnswerPage(item, it) }
+            }
+        }
 
     private fun remains(item: ItemRef): Boolean {
         val row = listed?.get(item)
@@ -336,14 +349,12 @@ internal class AnswerSheetModel(
                 Card(error = failure.error)
             }
             if (card.detail != null && card.detail.status != "needs_you" || card.error == ApiError.NOT_FOUND) return@launch gone(item)
-            if (card.detail != null) {
-                if (linked == item) linked = null
-                fit(item, card.questionId)
-            }
+            if (card.detail != null && linked == item) linked = null
+            val changed = card.detail != null && fit(item, card.questionId)
             cards = cards + (item to card)
             val here = target ?: place
-            // What was answered of it before the sheet was closed needs no second look.
-            if (here?.item == item && (here.question == 0 || here.question >= questions(item))) firstOpen(item).let {
+            // What was answered of it before the sheet was closed needs no second look. A new question begins with the first page.
+            if (here?.item == item && (changed || here.question == 0 || here.question >= questions(item))) firstOpen(item).let {
                 if (it != here.question) go(AnswerPage(item, it))
             }
         }
@@ -361,17 +372,22 @@ internal class AnswerSheetModel(
         readAhead()
     }
 
-    /** What was chosen belongs to the question it was chosen for. The owner's words outlive it, unless they have arrived. */
-    private fun fit(item: ItemRef, questionId: String?) {
-        val work = works.firstOrNull { it.item == item } ?: return
+    /**
+     * What was chosen belongs to the question it was chosen for. The owner's words outlive it, unless they have arrived: they go
+     * to the first question of the new ones. Whether any of that happened to what the owner had begun.
+     */
+    private fun fit(item: ItemRef, questionId: String?): Boolean {
+        val work = works.firstOrNull { it.item == item } ?: return false
         val entry = outbox.from(work.id)
-        if (work.questionId == questionId && entry?.state != OutState.DONE) return
+        if (work.questionId == questionId && entry?.state != OutState.DONE) return false
         // An item asks something else once it has its answer.
         val arrived = if (entry == null) work.given else entry.state == OutState.DONE
-        val words = if (arrived) "" else work.drafts.toSortedMap().values.filter { it.isNotBlank() }.joinToString("\n")
+        val words = work.drafts.toSortedMap().values.filter { it.isNotBlank() }.joinToString("\n")
+        val changed = !arrived && (words.isNotEmpty() || work.chosen.isNotEmpty() || work.changed)
         works = works - work
-        if (words.isNotEmpty()) keep(Work(item, questionId, drafts = mapOf(0 to words)))
+        if (changed) keep(Work(item, questionId, drafts = mapOf(0 to words), changed = true))
         save()
+        return changed
     }
 
     private fun work(item: ItemRef) = works.firstOrNull { it.item == item } ?: Work(item, cards[item]?.questionId)
@@ -405,7 +421,7 @@ internal class AnswerSheetModel(
         val question = (shown.detail ?: return).question
         notice = null
         val asks = question?.questions.orEmpty()
-        val work = work(page.item)
+        val work = work(page.item).copy(changed = false)
         val chosen = work.chosen + (page.question to text)
         val left = asks.indices.filter { it !in chosen }
         if (left.isNotEmpty()) {
@@ -450,10 +466,11 @@ internal class AnswerSheetModel(
         outbox.undo(entry)?.let { open(it.item) }
     }
 
-    /** What went wrong is behind the owner once they look at its item. */
+    /** What its line says is behind the owner once they look at the item. */
     fun show(entry: Outgoing) {
         if (outbox.current(entry) == null) return
         outbox.drop(entry)
+        outbox.noticeShown(entry)
         open(entry.answer.item)
     }
 
@@ -669,7 +686,8 @@ private fun QuestionPage(
     val card = sheet.card(page.item)
     val error = card?.error
     val retry = rememberRetry(error) { sheet.load() }
-    val detail = card?.detail
+    // None for a page that its item no longer has, until the sheet has left it.
+    val detail = card?.detail?.takeIf { page.question < sheet.questions(page.item) }
     val asks = detail?.question?.questions?.getOrNull(page.question)?.prompt ?: sheet.title(page.item)
     Column(
         // Tells TalkBack what the sheet has moved on to.
