@@ -14,7 +14,7 @@ internal const val MaxSharedText = 10_000
 internal data class SharedDraft(val text: String, val uris: List<String>, val textTruncated: Boolean = false)
 
 @Serializable
-internal data class ExternalOpen(val link: String? = null, val share: SharedDraft? = null, val coldStart: Boolean)
+internal data class ExternalOpen(val link: String? = null, val share: SharedDraft? = null)
 
 internal fun sharedDraft(action: String?, subject: String?, text: String?, streams: List<String>, clips: List<String>): SharedDraft? {
     if (action != Intent.ACTION_SEND && action != Intent.ACTION_SEND_MULTIPLE) return null
@@ -54,7 +54,7 @@ internal fun appLink(link: String): Boolean {
         (uri.scheme == "orcaremote" && (quickMemoLink(link) != null || uri.rawAuthority in setOf("items", "tasks", "home")))
 }
 
-internal fun Intent.externalOpen(coldStart: Boolean): ExternalOpen? {
+internal fun Intent.externalOpen(): ExternalOpen? {
     if (action == Intent.ACTION_SEND || action == Intent.ACTION_SEND_MULTIPLE) {
         return try {
             val streams = if (action == Intent.ACTION_SEND_MULTIPLE) {
@@ -66,12 +66,12 @@ internal fun Intent.externalOpen(coldStart: Boolean): ExternalOpen? {
                 (0 until clip.itemCount).mapNotNull { clip.getItemAt(it).uri?.toString() }
             }.orEmpty()
             sharedDraft(action, getCharSequenceExtra(Intent.EXTRA_SUBJECT)?.toString(), getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString(),
-                streams.orEmpty().filterIsInstance<Uri>().map(Uri::toString), clips)?.let { ExternalOpen(share = it, coldStart = coldStart) }
+                streams.orEmpty().filterIsInstance<Uri>().map(Uri::toString), clips)?.let { ExternalOpen(share = it) }
         } catch (_: BadParcelableException) {
             null
         } catch (_: ClassCastException) {
             null
         }
     }
-    return dataString?.takeIf(::appLink)?.let { ExternalOpen(link = it, coldStart = coldStart) }
+    return dataString?.takeIf(::appLink)?.let { ExternalOpen(link = it) }
 }

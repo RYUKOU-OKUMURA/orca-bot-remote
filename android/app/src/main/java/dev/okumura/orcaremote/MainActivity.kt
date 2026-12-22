@@ -15,17 +15,26 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -50,7 +59,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         incoming = if (savedInstanceState == null) {
-            intent.externalOpen(coldStart = true)
+            intent.externalOpen()
         } else {
             savedInstanceState.getString("externalOpen")?.let { apiJson.decodeFromString<ExternalOpen>(it) }
         }
@@ -64,7 +73,12 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        incoming = intent.externalOpen(coldStart = false)
+        incoming = intent.externalOpen()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        outbox().appLeft(isChangingConfigurations)
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -131,6 +145,7 @@ internal class ConnectionStore(application: Application) : AndroidViewModel(appl
             editor.putString(NotificationConnectionId, java.util.UUID.randomUUID().toString())
             getApplication<Application>().getSystemService(NotificationManager::class.java).cancelAll()
         }
+        getApplication<Application>().outbox().use(verified)
         if (verified.url != connection?.url) {
             editor.remove("lastMemoBot")
             editor.remove(NotifiedItems)
@@ -174,17 +189,13 @@ internal fun SharedPreferences.savedConnection(): Connection? =
 @Serializable private data class NewChatRoute(val bot: String, val shareId: String = "", val pick: Boolean = false)
 @Serializable private data class ConversationRoute(val bot: String, val chatId: String, val title: String)
 @Serializable private data class GroupRoute(val id: String, val name: String)
-@Serializable private object ItemsRoute
 @Serializable private data class ItemRoute(val bot: String, val number: Long)
 @Serializable private object ShareRoute
 @Serializable private object SummaryRoute
 @Serializable private object TasksRoute
 
 internal const val MainChatKey = "mainChatId"
-private const val RefreshCounts = "refreshCounts"
 private const val RefreshChats = "refreshChats"
-private const val RefreshItems = "refreshItems"
-private const val Answered = "answered"
 
 @Composable
 private fun newChatSender(entry: NavBackStackEntry, api: OrcaApi, bot: String, meta: ChatMetaStore): SendModel<String> {
@@ -199,6 +210,29 @@ private fun newChatSender(entry: NavBackStackEntry, api: OrcaApi, bot: String, m
         }
     }
 }
+
+/** What the sheet of waiting items reads and asks for. */
+private fun answerSource(context: Context, api: OrcaApi) = AnswerSource(
+    api.connection,
+    items = {
+        val publish = QuickMemoWidgetProvider.startCountRead(context, api.connection)
+        api.items().items.also { items -> publish(items.count { it.status == "needs_you" }) }
+    },
+    item = { api.item(it.bot, it.number) },
+    explain = { item ->
+        // A confidential bot's item is explained in its own chat, never the main bot's.
+        val own = item.bot in ConfidentialBots
+        val target = if (own) item.bot else MainBotName
+        val question = item.question
+        val chatId = if (own) item.chatId else explainChat(api.chats(MainBotName).chats)?.id
+        if (chatId == null || question == null) null else {
+            api.sendMessage(target, chatId, explainRequest(item.bot, item.number, item.title, question))
+            // That chat may be the one behind the sheet.
+            ForegroundUpdates.publish(api.connection, ChangeEvent(items = false, summary = false, bots = true, at = 0))
+            SheetExit.Conversation(target, chatId, if (own) item.title else "Home Chat")
+        }
+    },
+)
 
 @Composable
 private fun RemoteApp(
@@ -250,7 +284,41 @@ private fun RemoteApp(
 
     if (api != null) RequestNotificationPermission(store)
 
-    NavHost(nav, startDestination = if (settingsFirst) SettingsRoute else MainRoute()) {
+    val sheet = viewModel { AnswerSheetModel(createSavedStateHandle(), context.outbox()) }
+    // Before a link opens it, and before it shows again what it had when the app was stopped.
+    DisposableEffect(api) {
+        if (api != null) sheet.use(answerSource(context, api))
+        onDispose { }
+    }
+    LaunchedEffect(sheet.exit) {
+        when (val exit = sheet.exit) {
+            null -> return@LaunchedEffect
+            is SheetExit.Item -> {
+                val route = ItemRoute(exit.item.bot, exit.item.number)
+                if (runCatching { nav.getBackStackEntry(route) }.isSuccess) nav.popBackStack(route, inclusive = false) else nav.navigate(route)
+            }
+            // On top of the conversation the sheet was opened over, so that going back leads there.
+            is SheetExit.Conversation -> if (chatAction(exit.bot, exit.chatId) == ChatOpenAction.POP_TO_MAIN) {
+                nav.popBackStack<MainRoute>(inclusive = false)
+            } else nav.navigate(ConversationRoute(exit.bot, exit.chatId, exit.title)) {
+                launchSingleTop = runCatching { nav.currentBackStackEntry?.toRoute<ConversationRoute>()?.chatId }.getOrNull() == exit.chatId
+            }
+        }
+        sheet.exited()
+    }
+    LaunchedEffect(lifecycle) {
+        val unsure = { sheet.outbox.entries.any { it.state == OutState.UNKNOWN } }
+        lifecycle.reread({ 5_000L.takeIf { unsure() } }) { sheet.outbox.verify() }
+    }
+
+    // Screens with a message box show it on top of that. The main one has a box only while it shows a chat.
+    val mainChat = remember(currentEntry) {
+        currentEntry?.takeIf { it.destination.hasRoute<MainRoute>() }?.savedStateHandle?.getStateFlow<String?>(MainChatKey, null)
+    }?.collectAsState()
+    val hasDock = currentEntry?.destination?.let { mainChat?.value != null || it.hasRoute<ConversationRoute>() || it.hasRoute<GroupRoute>() }
+    val inSettings = currentEntry?.destination?.hasRoute<SettingsRoute>() == true
+    var afloat by remember { mutableIntStateOf(0) }
+    CompositionLocalProvider(LocalAfloat provides with(LocalDensity.current) { afloat.toDp() }) { NavHost(nav, if (settingsFirst) SettingsRoute else MainRoute()) {
         composable<SettingsRoute> {
             SettingsScreen(
                 connection,
@@ -272,8 +340,8 @@ private fun RemoteApp(
                 api, meta, entry.savedStateHandle, currentEntry == entry, openSettings,
                 openBots = { nav.navigate(HomeRoute()) { launchSingleTop = true } },
                 openChats = { nav.navigate(ChatsRoute(MainBotName, pick = true)) { launchSingleTop = true } },
+                sheet,
                 openItem = { itemBot, number -> nav.navigate(ItemRoute(itemBot, number)) },
-                openItems = { nav.navigate(ItemsRoute) },
                 // No readable main-bot chat: the bot list takes this entry's place and shows the saved-settings notice.
                 // Only while this screen is on top: a late answer must not pop away what opened over it.
                 fallBack = {
@@ -288,19 +356,16 @@ private fun RemoteApp(
         composable<HomeRoute> { entry ->
             val verified = entry.toRoute<HomeRoute>().connectionVerified
             var showSuccess by rememberSaveable { mutableStateOf(verified) }
-            val refreshCounts by entry.savedStateHandle.getStateFlow(RefreshCounts, false).collectAsState()
             LaunchedEffect(api) { if (api == null) openSettings() }
             if (api != null) {
                 HomeScreen(
                     api,
                     meta, showSuccess,
                     { showSuccess = false },
-                    refreshCounts,
-                    { entry.savedStateHandle[RefreshCounts] = false },
+                    sheet,
                     if (nav.previousBackStackEntry != null) back else null,
                     openSettings,
                     { nav.navigate(ChatsRoute(it)) },
-                    { nav.navigate(ItemsRoute) },
                     { nav.navigate(SummaryRoute) },
                     { nav.navigate(TasksRoute) },
                     openConversation,
@@ -357,42 +422,17 @@ private fun RemoteApp(
         composable<ConversationRoute> { entry ->
             val (bot, chatId, title) = entry.toRoute<ConversationRoute>()
             if (api != null) ConversationScreen(
-                api, meta, bot, chatId, title, entry.savedStateHandle, back, openSettings,
+                api, meta, bot, chatId, title, entry.savedStateHandle, back, openSettings, sheet,
                 { itemBot, number -> nav.navigate(ItemRoute(itemBot, number)) },
-                { nav.navigate(ItemsRoute) },
             )
         }
         composable<GroupRoute> { entry ->
             val (id, name) = entry.toRoute<GroupRoute>()
-            if (api != null) GroupScreen(api, meta, id, name, back, openSettings)
-        }
-        composable<ItemsRoute> { entry ->
-            val answered by entry.savedStateHandle.getStateFlow(Answered, false).collectAsState()
-            val refreshItems by entry.savedStateHandle.getStateFlow(RefreshItems, false).collectAsState()
-            if (api != null) ItemsScreen(
-                api, back, openSettings, refreshItems, { entry.savedStateHandle[RefreshItems] = false },
-                answered, { entry.savedStateHandle[Answered] = false }, openConversation,
-            ) {
-                nav.navigate(ItemRoute(it.bot, it.number))
-            }
+            if (api != null) GroupScreen(api, meta, id, name, back, openSettings, sheet)
         }
         composable<ItemRoute> { entry ->
             val (bot, number) = entry.toRoute<ItemRoute>()
-            val itemsEntry = remember(entry) { runCatching { nav.getBackStackEntry<ItemsRoute>() }.getOrNull() }
-            val refreshAfterAnswer: () -> Unit = {
-                SecretaryBoardWidgetProvider.requestRefresh(context)
-                runCatching { nav.getBackStackEntry<HomeRoute>() }.getOrNull()?.savedStateHandle?.set(RefreshCounts, true)
-                itemsEntry?.savedStateHandle?.set(RefreshItems, true)
-            }
-            if (api != null) ItemScreen(
-                api, bot, number, back, openSettings, openConversation, refreshAfterAnswer,
-                isCurrent = currentEntry == entry,
-            ) {
-                if (nav.currentBackStackEntry == entry) {
-                    itemsEntry?.savedStateHandle?.set(Answered, true)
-                    nav.popBackStack()
-                }
-            }
+            if (api != null) ItemScreen(api, bot, number, back, openSettings, openConversation) { sheet.open(ItemRef(bot, number)) }
         }
         composable<SummaryRoute> {
             if (api != null) SummaryScreen(api, back, openSettings, openConversation)
@@ -405,6 +445,17 @@ private fun RemoteApp(
                 nav.currentBackStackEntry?.savedStateHandle?.set(SharedDraftKey, apiJson.encodeToString(SharedDraft(text, emptyList())))
             }
         }
+    } }
+    Box(Modifier.fillMaxSize().safeDrawingPadding(), Alignment.BottomCenter) {
+        Box(Modifier.onSizeChanged { afloat = it.height }) {
+            // The settings are where a wrong token is put right already.
+            val line = sheet.outbox.shown.takeIf { hasDock == false && !sheet.open && !(inSettings && it?.error == ApiError.UNAUTHORIZED) }
+            SlidingLine(line) { OutboxLine(it, sheet, meta, openSettings, Modifier.afloat()) }
+        }
+    }
+    if (api != null) {
+        LoadUnseenFaces(api, meta, (sheet.pages.map { it.item } + sheet.outbox.entries.map { it.answer.item }).map { it.bot })
+        AnswerSheet(sheet, api, meta, openSettings)
     }
 
     // Consume chat results even while a notification covers the form.
@@ -436,12 +487,15 @@ private fun RemoteApp(
             return@LaunchedEffect
         }
         consumeIncoming()
+        val uri = incoming.link?.let(Uri::parse)
+        // What else was asked for would open behind the sheet.
+        if (uri?.authority !in setOf("items", "item")) sheet.close()
         incoming.share?.let { draft ->
             nav.navigate(ShareRoute)
             nav.currentBackStackEntry?.savedStateHandle?.set(SharedDraftKey, apiJson.encodeToString(draft))
             return@LaunchedEffect
         }
-        val uri = incoming.link?.let(Uri::parse) ?: return@LaunchedEffect
+        if (uri == null) return@LaunchedEffect
         quickMemoLink(uri.toString())?.let { route ->
             nav.navigate(route)
             return@LaunchedEffect
@@ -461,21 +515,13 @@ private fun RemoteApp(
                 HomeLinkAction.RESET -> nav.navigate(MainRoute()) { popUpTo(nav.graph.id) { inclusive = true } }
             }
             "summary" -> nav.navigate(SummaryRoute) { launchSingleTop = true }
-            "items" -> nav.navigate(ItemsRoute) { launchSingleTop = true }
+            "items" -> sheet.open()
             "tasks" -> nav.navigate(TasksRoute) { launchSingleTop = true }
             "chats" -> if (bot.isNotBlank()) nav.navigate(ChatsRoute(bot)) { launchSingleTop = true }
             "chat" -> uri.pathSegments.getOrNull(1)?.takeIf { it.isNotBlank() && bot.isNotBlank() }?.let {
                 openConversation(bot, it, bot)
             }
-            "item" -> if (bot.isNotBlank() && number != null && number > 0) {
-                val route = ItemRoute(bot, number)
-                if (runCatching { nav.getBackStackEntry(route) }.isSuccess) {
-                    nav.popBackStack(route, inclusive = false)
-                } else {
-                    if (incoming.coldStart) nav.navigate(ItemsRoute) { launchSingleTop = true }
-                    nav.navigate(route)
-                }
-            }
+            "item" -> if (bot.isNotBlank() && number != null && number > 0) sheet.open(ItemRef(bot, number), link = true)
         }
     }
 }

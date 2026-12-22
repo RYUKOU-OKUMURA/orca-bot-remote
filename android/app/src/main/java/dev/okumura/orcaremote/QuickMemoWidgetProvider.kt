@@ -74,6 +74,7 @@ class QuickMemoWidgetProvider : AppWidgetProvider() {
         internal fun resetCount(context: Context) = pendingCounts.reset { updateCount(context, -1) }
 
         internal suspend fun refresh(context: Context, connection: Connection) {
+            if (context.quickMemoIds().isEmpty()) return
             val publish = startCountRead(context, connection)
             try {
                 publish(OrcaApi(connection).items().items.count { it.status == "needs_you" })
@@ -117,10 +118,7 @@ internal suspend fun refreshQuickMemoWithinBroadcast(read: suspend () -> Unit, r
 
 class QuickMemoWidgetWorker(context: Context, parameters: WorkerParameters) : CoroutineWorker(context, parameters) {
     override suspend fun doWork(): Result {
-        val context = applicationContext
-        if (context.quickMemoIds().isNotEmpty()) {
-            context.connectionPreferences().savedConnection()?.let { QuickMemoWidgetProvider.refresh(context, it) }
-        }
+        applicationContext.connectionPreferences().savedConnection()?.let { QuickMemoWidgetProvider.refresh(applicationContext, it) }
         return Result.success()
     }
 }

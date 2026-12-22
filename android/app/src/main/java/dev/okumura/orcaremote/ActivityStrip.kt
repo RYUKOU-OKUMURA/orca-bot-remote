@@ -44,6 +44,12 @@ internal fun BoardSnapshot.stripGroups(today: LocalDate, zone: ZoneId = ZoneId.s
     }
 }
 
+/** Without the rows that [gone] says are no longer there. */
+internal fun StripGroupView.without(gone: (ActivityRow) -> Boolean): StripGroupView {
+    val left = rows.filterNot(gone)
+    return copy(count = count - (rows.size - left.size), rows = left)
+}
+
 private const val StripRowCap = 20
 
 /** The groups the line under the newest message shows: running now and finished today, each only with something in it. */

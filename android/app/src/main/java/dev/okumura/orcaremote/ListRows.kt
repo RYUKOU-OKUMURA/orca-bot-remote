@@ -139,10 +139,10 @@ internal fun ChatRow(
 /** Collapsible "label (N件)" heading for a list's secondary section; the chevron turns down when open. */
 @Composable
 internal fun FoldHeader(
-    label: String, count: Int?, expanded: Boolean, modifier: Modifier = Modifier, inset: Dp = 8.dp, toggle: () -> Unit,
+    label: String, count: Int?, expanded: Boolean, modifier: Modifier = Modifier, toggle: () -> Unit,
 ) = Row(
     modifier.fillMaxWidth().clip(MaterialTheme.shapes.small).clickable { toggle() }
-        .heightIn(min = 48.dp).padding(horizontal = inset, vertical = 12.dp)
+        .heightIn(min = 48.dp).padding(horizontal = 8.dp, vertical = 12.dp)
         .semantics(mergeDescendants = true) { heading() },
     horizontalArrangement = Arrangement.spacedBy(6.dp),
     verticalAlignment = Alignment.CenterVertically,

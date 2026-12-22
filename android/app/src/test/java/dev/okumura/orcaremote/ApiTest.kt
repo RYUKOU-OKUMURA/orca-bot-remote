@@ -118,8 +118,16 @@ class ApiTest {
         assertEquals(twoQuestions, item.question)
         val old = apiJson.decodeFromString<Question>("""{"text":"全文","options":["a"]}""")
         assertEquals(Question("全文", listOf("a")), old)
-        assertFalse(hasReasonContent(old))
-        assertTrue(hasReasonContent(old.copy(questions = listOf(AskQuestion("q", listOf(AskOption("a", "補足")))))))
+        assertFalse(hasReasonContent(old, null))
+    }
+
+    @Test
+    fun reasonIsOfferedForAQuestionOnlyWhenItWouldShowSomething() {
+        val (explained, bare) = twoQuestions.questions
+        // The one for the whole item shows with each of its questions.
+        assertTrue(hasReasonContent(twoQuestions, bare))
+        assertTrue(hasReasonContent(twoQuestions.copy(reason = null), explained))
+        assertFalse(hasReasonContent(twoQuestions.copy(reason = null), bare))
     }
 
     @Test

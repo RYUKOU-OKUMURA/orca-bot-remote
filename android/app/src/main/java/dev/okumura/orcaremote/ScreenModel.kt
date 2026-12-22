@@ -21,6 +21,10 @@ internal class ScreenModel<T>(private val fetch: suspend () -> T) : ViewModel() 
     private val loadMutex = Mutex()
     var data by mutableStateOf<T?>(null)
         private set
+
+    /** When the read that brought [data] began. */
+    var askedAt = 0L
+        private set
     var loading by mutableStateOf(false)
         private set
     var error by mutableStateOf<ApiError?>(null)
@@ -44,8 +48,10 @@ internal class ScreenModel<T>(private val fetch: suspend () -> T) : ViewModel() 
         try {
             while (true) {
                 val started = revision
+                val asked = System.currentTimeMillis()
                 val fetched = fetch()
                 if (revision == started) {
+                    askedAt = asked
                     data = fetched
                     error = null
                     break
@@ -75,7 +81,6 @@ internal fun pendingState(sending: Boolean, error: Boolean, deliveryUncertain: B
 internal class SendModel<T>(
     val savedState: SavedStateHandle,
     val chat: ChatDraft? = null,
-    private val onFailure: suspend (ApiError) -> Unit = {},
     private val showPendingMessage: Boolean = false,
     private val send: suspend (String) -> T,
 ) : ViewModel() {
@@ -157,7 +162,6 @@ internal class SendModel<T>(
                     error = failure.error
                 }
                 savedState["deliveryUncertain"] = deliveryUncertain
-                onFailure(failure.error)
             } finally {
                 sending = false
             }

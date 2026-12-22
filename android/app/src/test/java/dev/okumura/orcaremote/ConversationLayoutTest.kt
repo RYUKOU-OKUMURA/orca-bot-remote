@@ -12,6 +12,8 @@ class ConversationLayoutTest {
     private val unknown = SlotLine(ApiError.UNKNOWN_RESULT.text, SlotAction.MARK_SENT)
     private fun old(action: SlotAction) = SlotLine("会話を更新できていません", action)
     private fun lines(slot: DockSlot?) = (slot as DockSlot.Notice).lines
+    private fun answer(state: OutState, notice: String? = null) =
+        Outgoing(1, Answer(requireNotNull(Connection.parse("https://a.example", "t")), ItemRef("A", 1), "q", "はい"), state, 0, notice = notice)
 
     @Test
     fun theLineShowsOneThingTheMostUrgentFirst() {
@@ -77,6 +79,28 @@ class ConversationLayoutTest {
         }
         assertTrue(pressing(dockSlot(false, sendError = ApiError.CONFLICT)))
         assertFalse(pressing(dockSlot(false, news = "会話をリセットしました")))
+    }
+
+    @Test
+    fun anAnswerToActOnShowsOverTheKeyboardButNeverOverWhatStopsTheSending() {
+        for (state in listOf(OutState.HELD, OutState.FAILED, OutState.UNKNOWN)) for (keyboard in listOf(false, true)) {
+            val shown = DockSlot.Answered(answer(state))
+            assertTrue(shown.pressing)
+            assertEquals(shown, dockSlot(keyboard, sendError = ApiError.UNAUTHORIZED, loadError = ApiError.ORCA, news = "変更しました", answered = shown.entry, waiting = waiting))
+            assertEquals(listOf(unknown), lines(dockSlot(keyboard, uncertain = true, answered = shown.entry)))
+            assertEquals(listOf(SlotLine("読めません", SlotAction.CLOSE)), lines(dockSlot(keyboard, "読めません", answered = shown.entry)))
+            assertNull(dockSlot(keyboard, stopped = true, answered = shown.entry))
+        }
+    }
+
+    @Test
+    fun whatBecameOfAnAnswerIsNewsThatCanWait() {
+        val over = answer(OutState.DONE, "もう判断待ちではありません")
+        assertEquals(DockSlot.Answered(over), dockSlot(false, answered = over, waiting = waiting))
+        assertEquals(DockSlot.Notice("変更しました"), dockSlot(false, news = "変更しました", answered = over))
+        assertEquals(DockSlot.Notice("更新できませんでした", SlotAction.RETRY), dockSlot(false, loadError = ApiError.ORCA, answered = over))
+        assertNull(dockSlot(true, answered = over))
+        assertFalse(DockSlot.Answered(over).pressing)
     }
 
     @Test
