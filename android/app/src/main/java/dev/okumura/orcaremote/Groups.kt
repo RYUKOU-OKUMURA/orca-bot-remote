@@ -409,7 +409,8 @@ internal fun GroupScreen(api: OrcaApi, meta: ChatMetaStore, groupId: String, nam
             if (data == null) Box(body, Alignment.Center) {
                 if (loadError == null) CircularProgressIndicator() else LoadError(loadError, retry.busy, settings, Modifier, retry.run)
             } else ChatList(
-                listState, covered, messages.firstOrNull { it.role != "owner" }?.id, empty = messages.isEmpty() && operation == null && chat.sent.isEmpty(), body,
+                listState, covered, messages.firstOrNull { it.role != "owner" }?.let { ReplyMark(it.id, it.text) },
+                empty = messages.isEmpty() && operation == null && chat.sent.isEmpty(), body,
                 end = { Spacer(Modifier.height(OrcaGap)) },
             ) {
                 if (operation != null) item("operation") {

@@ -851,7 +851,8 @@ internal fun ConversationScreen(
             if (messages == null) Box(body, Alignment.Center) {
                 if (error == null) CircularProgressIndicator() else LoadError(error, retry.busy, settings, Modifier, retry.run)
             } else ChatList(
-                listState, covered, rows.firstOrNull { (_, entry) -> entry is Entry.Message && entry.role == "assistant" }?.first,
+                listState, covered,
+                rows.firstNotNullOfOrNull { (_, entry) -> (entry as? Entry.Message)?.takeIf { it.role == "assistant" } }?.let { ReplyMark(it.id, it.text) },
                 empty = messages.entries.isEmpty() && sender.sentMessages.isEmpty() && pending == null, body,
                 end = {
                     if (messages.activeWorkers.isNotEmpty()) WorkingLine("作業中 · " + messages.activeWorkers.joinToString("、") { it.title })

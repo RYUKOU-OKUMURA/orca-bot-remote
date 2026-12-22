@@ -103,6 +103,20 @@ class ConversationLayoutTest {
     }
 
     @Test
+    fun aReplyIsNotNewJustBecauseTheServerCouldNotNameIt() {
+        val named = ReplyMark("1", "できました")
+        val nameless = ReplyMark(null, "できました")
+        assertFalse(isNews(nameless, named))
+        assertFalse(isNews(named, nameless))
+        assertTrue(isNews(ReplyMark(null, "次もできました"), named))
+        // The same words again are a new reply, and a reply still being written is not.
+        assertTrue(isNews(ReplyMark("2", "できました"), named))
+        assertFalse(isNews(ReplyMark("1", "できました。次は"), named))
+        assertTrue(isNews(named, null))
+        assertFalse(isNews(null, named))
+    }
+
+    @Test
     fun onlyANarrowScreenWithLargeTextGivesUpTheFace() {
         assertTrue(roomForFace(320, 1.15f))
         assertFalse(roomForFace(320, 1.3f))

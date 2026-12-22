@@ -104,6 +104,13 @@ internal fun readingTime(millis: Long, controls: Boolean = false): Long =
 /** Whether the newest message is far enough away to offer the way back; item 0 is the end of the conversation. */
 internal fun scrolledUp(index: Int, offset: Int, threshold: Int) = index > 1 || index == 1 && offset > threshold
 
+/** A bot's words with the server's name for them, which it leaves out when it cannot read its own history. */
+internal data class ReplyMark(val id: String?, val text: String)
+
+/** Whether [newest] is not the reply last [seen] at the bottom: by name where both have one, else by the words. */
+internal fun isNews(newest: ReplyMark?, seen: ReplyMark?) = newest != null &&
+    if (newest.id != null && seen?.id != null) newest.id != seen.id else newest.text != seen?.text
+
 /**
  * A conversation, newest at the bottom. [end] is always there as the first item, so a message that arrives while the owner is
  * at the bottom shows by itself, and one that arrives while they read further up moves nothing; [newestReply] then marks the way back.
@@ -111,7 +118,7 @@ internal fun scrolledUp(index: Int, offset: Int, threshold: Int) = index > 1 || 
  */
 @Composable
 internal fun ChatList(
-    state: LazyListState, covered: IntState, newestReply: String?, empty: Boolean, modifier: Modifier,
+    state: LazyListState, covered: IntState, newestReply: ReplyMark?, empty: Boolean, modifier: Modifier,
     end: @Composable () -> Unit, content: LazyListScope.() -> Unit,
 ) {
     val scope = rememberCoroutineScope()
@@ -144,7 +151,7 @@ internal fun ChatList(
         if (state.canScrollBackward) Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(24.dp)
             .background(Brush.verticalGradient(listOf(background.copy(alpha = 0f), background))))
         AnimatedVisibility(away && room, Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp), fadeIn(), fadeOut()) {
-            JumpButton(news = newestReply != seen) { scope.launch { state.animateScrollToItem(0) } }
+            JumpButton(news = isNews(newestReply, seen)) { scope.launch { state.animateScrollToItem(0) } }
         }
     }
 }
