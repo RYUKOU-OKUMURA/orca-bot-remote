@@ -83,6 +83,9 @@ class AnswerSheetTest {
         load()
     }
 
+    /** A press on the page as it is now. */
+    private fun AnswerSheetModel.answer(page: AnswerPage, text: String, undoTime: Long) = answer(page, card(page.item) ?: Card(), text, undoTime)
+
     /** What the pager does once the page has slid in. */
     private fun AnswerSheetModel.slide() = target?.let(::arrived)
     private fun pass(millis: Long) {
@@ -200,6 +203,53 @@ class AnswerSheetTest {
         sheet.answer(AnswerPage(c), "いいよ", 5_000)
         pass(5_000)
         assertEquals(listOf("明日にして\n頼むね" to "a1", "いいよ" to null), posted.map { it.text to it.questionId })
+    }
+
+    @Test
+    fun answerNamesTheQuestionTheListKnowsWhenTheServerCannotReadIt() = runTest(dispatcher) {
+        fun unreadable(id: String) {
+            put(c, id)
+            details[c] = details.getValue(c).copy(question = null)
+        }
+        for (first in listOf("list", "item")) {
+            unreadable("c1")
+            listGate = CompletableDeferred()
+            itemGate = CompletableDeferred()
+            val sheet = sheet()
+            sheet.open(c)
+            backgroundScope.launch { sheet.load() }
+            (if (first == "list") listGate else itemGate).complete(Unit)
+            listGate.complete(Unit)
+            itemGate.complete(Unit)
+            sheet.answer(AnswerPage(c), "いいよ", 5_000)
+            pass(5_000)
+            assertEquals("c1", posted.last().questionId)
+        }
+        unreadable("c1")
+        val sheet = sheet().opened(c)
+        read.clear()
+        sheet.load()
+        assertEquals(emptyList<ItemRef>(), read)
+        unreadable("c2")
+        sheet.load()
+        assertEquals(listOf(c), read)
+        sheet.answer(AnswerPage(c), "いいよ", 5_000)
+        pass(5_000)
+        assertEquals("c2", posted.last().questionId)
+    }
+
+    @Test
+    fun pressOnAQuestionThatWasJustReplacedAnswersNothing() = runTest(dispatcher) {
+        three()
+        val sheet = sheet().opened(b)
+        val drawn = requireNotNull(sheet.card(b))
+        put(b, "b2", ask("公開は？", "朝9時のまま"), ask("写真は？", "使う"), at = 1)
+        sheet.load()
+        // Neither whole nor in part, where it would count for the first question of the new ones.
+        sheet.answer(AnswerPage(b, 0), drawn, "朝9時のまま", 5_000)
+        assertNull(sheet.target)
+        assertNull(sheet.chosen(AnswerPage(b, 0)))
+        assertNull(sheet.outbox.shown)
     }
 
     @Test

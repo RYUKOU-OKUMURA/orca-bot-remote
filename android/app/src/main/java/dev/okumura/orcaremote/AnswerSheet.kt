@@ -132,8 +132,8 @@ internal data class Work(
     val given: Boolean = false,
 )
 
-/** An item's question as read for its page. */
-internal data class Card(val detail: ItemDetail? = null, val error: ApiError? = null)
+/** An item's question as read for its page. [questionId] is the one that an answer given there names. */
+internal data class Card(val detail: ItemDetail? = null, val error: ApiError? = null, val questionId: String? = null)
 
 /** What the sheet gives way to. */
 internal sealed interface SheetExit {
@@ -222,7 +222,7 @@ internal class AnswerSheetModel(
     private fun remains(item: ItemRef): Boolean {
         val row = listed?.get(item)
         return (listed == null || row != null) &&
-            !outbox.hides(item, row?.questionId ?: cards[item]?.detail?.question?.eventId, listedAt)
+            !outbox.hides(item, row?.questionId ?: cards[item]?.questionId, listedAt)
     }
 
     /** Before anything is shown. Whatever the sheet holds belongs to one server. */
@@ -304,7 +304,7 @@ internal class AnswerSheetModel(
         // Read again what failed, and what asks something else by now.
         cards = cards.filter { (item, card) ->
             val asked = items[item]?.questionId
-            card.error == null && (asked == null || card.detail == null || card.detail.question?.eventId == asked)
+            card.error == null && (asked == null || card.detail == null || card.questionId == asked)
         }
         works = works.filter { it.item in items || it.item == place?.item }
         val here = place?.item
@@ -330,14 +330,15 @@ internal class AnswerSheetModel(
         cards = cards + (item to Card())
         reads?.launch {
             val card = try {
-                Card(source.item(item))
+                // Where the server cannot read the question itself, the list still names it.
+                source.item(item).let { Card(it, questionId = it.question?.eventId ?: listed?.get(item)?.questionId) }
             } catch (failure: ApiFailure) {
                 Card(error = failure.error)
             }
             if (card.detail != null && card.detail.status != "needs_you" || card.error == ApiError.NOT_FOUND) return@launch gone(item)
             if (card.detail != null) {
                 if (linked == item) linked = null
-                fit(item, card.detail.question?.eventId)
+                fit(item, card.questionId)
             }
             cards = cards + (item to card)
             val here = target ?: place
@@ -373,7 +374,7 @@ internal class AnswerSheetModel(
         save()
     }
 
-    private fun work(item: ItemRef) = works.firstOrNull { it.item == item } ?: Work(item, cards[item]?.detail?.question?.eventId)
+    private fun work(item: ItemRef) = works.firstOrNull { it.item == item } ?: Work(item, cards[item]?.questionId)
 
     private fun keep(work: Work) {
         works = works.filterNot { it.item == work.item } + work
@@ -393,12 +394,15 @@ internal class AnswerSheetModel(
         return (0 until questions(item)).firstOrNull { it !in chosen } ?: 0
     }
 
-    /** Settles the question on [page]. The last one of its item completes the answer, which can be taken back for [undoTime]. */
-    fun answer(page: AnswerPage, text: String, undoTime: Long) {
+    /**
+     * Settles the question on [page], where the owner was [shown] it. The last one of its item completes the answer, which can be
+     * taken back for [undoTime].
+     */
+    fun answer(page: AnswerPage, shown: Card, text: String, undoTime: Long) {
         val source = source ?: return
-        // A second press while the page slides away must not answer again.
-        if (!open || target != null || page != place || text.isBlank()) return
-        val question = (cards[page.item]?.detail ?: return).question
+        // A second press while the page slides away must not answer again, nor one that was meant for a question just replaced.
+        if (!open || target != null || page != place || shown != cards[page.item] || text.isBlank()) return
+        val question = (shown.detail ?: return).question
         notice = null
         val asks = question?.questions.orEmpty()
         val work = work(page.item)
@@ -415,7 +419,7 @@ internal class AnswerSheetModel(
         }
         keep(work)
         val said = if (asks.size < 2) text else asks.indices.joinToString("、", transform = chosen::getValue)
-        val answer = Answer(source.connection, page.item, question?.eventId, whole, said, work.id)
+        val answer = Answer(source.connection, page.item, shown.questionId, whole, said, work.id)
         val unknown = outbox.unknown(page.item)
         if (unknown != null) doubted = answer to unknown
         else {
@@ -685,7 +689,7 @@ private fun QuestionPage(
             when {
                 error != null -> LoadError(error, retry.busy, settings, Modifier, retry.run)
                 detail == null -> CircularProgressIndicator(Modifier.padding(56.dp))
-                else -> QuestionBody(sheet, page, detail)
+                else -> QuestionBody(sheet, page, card, detail)
             }
         }
     }
@@ -716,7 +720,7 @@ private fun PageHead(sheet: AnswerSheetModel, page: AnswerPage, avatar: String?)
 }
 
 @Composable
-private fun QuestionBody(sheet: AnswerSheetModel, page: AnswerPage, detail: ItemDetail) {
+private fun QuestionBody(sheet: AnswerSheetModel, page: AnswerPage, card: Card, detail: ItemDetail) {
     val colors = MaterialTheme.colorScheme
     val question = detail.question
     val asks = question?.questions.orEmpty()
@@ -744,7 +748,7 @@ private fun QuestionBody(sheet: AnswerSheetModel, page: AnswerPage, detail: Item
         Modifier.fillMaxWidth().padding(start = OrcaInset, top = 20.dp, end = OrcaInset), Arrangement.spacedBy(8.dp),
     ) {
         options.forEachIndexed { at, label ->
-            Choice(label, recommended = at == ask?.recommended, chosen = label == chosen) { answer(page, label) }
+            Choice(label, recommended = at == ask?.recommended, chosen = label == chosen) { answer(page, card, label) }
         }
     }
     if (question == null) return Spacer(Modifier.height(OrcaInset))
@@ -815,7 +819,8 @@ private fun OwnWords(sheet: AnswerSheetModel) {
     val page = sheet.target ?: sheet.place ?: return
     val answer = answering(sheet)
     val draft = sheet.draft(page)
-    val ready = sheet.target == null && sheet.card(page.item)?.detail != null
+    val card = sheet.card(page.item)
+    val ready = sheet.target == null && card?.detail != null
     sheet.notice?.let {
         Text(it, Modifier.fillMaxWidth().padding(start = OrcaInset, end = OrcaInset, bottom = 8.dp).semantics { liveRegion = LiveRegionMode.Polite },
             color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
@@ -831,7 +836,7 @@ private fun OwnWords(sheet: AnswerSheetModel) {
             },
             "自分の言葉で答える",
             locked = !ready, sending = false, canSend = ready && draft.isNotBlank(),
-            send = { answer(page, draft) },
+            send = { if (card != null) answer(page, card, draft) },
         ) {
             VoiceInput(ready, autoStart = false, icon = 24.dp, failed = { sheet.notice = it }, spoken = { text ->
                 sheet.place?.let { sheet.write(it, appendSpeech(sheet.draft(it), text)) }
@@ -842,13 +847,13 @@ private fun OwnWords(sheet: AnswerSheetModel) {
 
 /** Settles a question and puts the keyboard away, as what comes next begins with something to read. */
 @Composable
-private fun answering(sheet: AnswerSheetModel): (AnswerPage, String) -> Unit {
+private fun answering(sheet: AnswerSheetModel): (AnswerPage, Card, String) -> Unit {
     val focus = LocalFocusManager.current
     // To take the answer back, or longer for whoever needs more time to act.
     val undoTime = readingTime(5_000, controls = true)
-    return { page, text ->
+    return { page, shown, text ->
         focus.clearFocus()
-        sheet.answer(page, text, undoTime)
+        sheet.answer(page, shown, text, undoTime)
     }
 }
 
