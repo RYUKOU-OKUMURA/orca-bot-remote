@@ -20,7 +20,9 @@ import org.junit.Test
 class OutboxTest {
     private val home = requireNotNull(Connection.parse("https://a.example", "t"))
     private val posted = mutableListOf<Pair<Connection, String>>()
+    /** The answers whose question is over; those whose item asks something else by now. */
     private val over = mutableListOf<OutState>()
+    private val anew = mutableListOf<OutState>()
     private var refused: ApiError? = null
     /** Holds back the server's reply until it completes. */
     private var reply = CompletableDeferred(Unit)
@@ -30,7 +32,10 @@ class OutboxTest {
     private fun TestScope.outbox() = Outbox(
         CoroutineScope(UnconfinedTestDispatcher(testScheduler)), { testScheduler.currentTime },
         read = { item ?: throw ApiFailure(ApiError.CONNECTION) },
-        over = { over += it.state },
+        over = { entry, asksAnew ->
+            over += entry.state
+            if (asksAnew) anew += entry.state
+        },
     ) { answer ->
         posted += answer.connection to answer.text
         reply.await()
@@ -179,6 +184,7 @@ class OutboxTest {
         assertEquals("もう判断待ちではありません", news.notice)
         assertTrue(outbox.hides(first, "q1", 0))
         assertEquals(listOf(OutState.DONE), over)
+        assertEquals(emptyList<OutState>(), anew)
         outbox.noticeShown(news)
         assertNull(outbox.shown)
         assertTrue(outbox.hides(first, "q1", 0))
@@ -199,6 +205,7 @@ class OutboxTest {
         // Its words were not taken, so they are still the owner's to use.
         assertEquals(OutState.CHANGED, outbox.from("はい/q1")?.state)
         assertEquals(listOf(OutState.CHANGED), over)
+        assertEquals(over, anew)
     }
 
     @Test
@@ -236,6 +243,7 @@ class OutboxTest {
         assertNull(outbox.shown)
         assertTrue(outbox.hides(first, "q1", 0))
         assertEquals(listOf(OutState.DONE), over)
+        assertEquals(emptyList<OutState>(), anew)
         assertEquals(listOf("はい"), sent)
     }
 
@@ -273,6 +281,7 @@ class OutboxTest {
         pass(0)
         assertNull(outbox.shown)
         assertEquals(OutState.DONE, outbox.from("はい/q1")?.state)
+        assertEquals(listOf(OutState.DONE), anew)
         assertFalse(outbox.hides(first, "q2", 0))
         // An older server names no question: its item only tells by no longer waiting.
         item = waiting("q2")

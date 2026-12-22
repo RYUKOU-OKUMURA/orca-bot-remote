@@ -65,8 +65,8 @@ internal class Outbox(
     private val scope: CoroutineScope,
     private val now: () -> Long = System::currentTimeMillis,
     private val read: suspend (Answer) -> ItemDetail,
-    /** Its question no longer waits, or not that one: whatever shows the item has to read again. */
-    private val over: suspend (Outgoing) -> Unit = {},
+    /** Its question is over: whatever shows the item has to read again. [asksAnew]: the item waits with another one. */
+    private val over: suspend (Outgoing, asksAnew: Boolean) -> Unit = { _, _ -> },
     private val post: suspend (Answer) -> Unit,
 ) {
     /** At most one per item besides the DONE ones, which stay to hide their item from lists read too early. */
@@ -131,7 +131,9 @@ internal class Outbox(
     suspend fun verify() = entries.filter { it.state == OutState.UNKNOWN }.forEach { entry ->
         val waits = waiting(entry.answer) ?: return@forEach
         val asked = entry.answer.questionId
-        if (waits.isEmpty() || asked != null && waits != asked) settle(entry.id, OutState.UNKNOWN) { it.copy(state = OutState.DONE) }
+        if (waits.isEmpty() || asked != null && waits != asked) {
+            settle(entry.id, OutState.UNKNOWN, asksAnew = waits.isNotEmpty()) { it.copy(state = OutState.DONE) }
+        }
     }
 
     /** The answer to [item] that may have arrived. */
@@ -203,7 +205,7 @@ internal class Outbox(
                 ApiError.CONFLICT, ApiError.NOT_FOUND -> when (waiting(answer)) {
                     "" -> settle(id, OutState.SENDING) { it.copy(state = OutState.DONE, notice = "もう判断待ちではありません") }
                     null, answer.questionId -> failed(error)
-                    else -> settle(id, OutState.SENDING) { it.copy(state = OutState.CHANGED, notice = "質問が変わりました") }
+                    else -> settle(id, OutState.SENDING, asksAnew = true) { it.copy(state = OutState.CHANGED, notice = "質問が変わりました") }
                 }
                 else -> failed(error)
             }
@@ -219,10 +221,10 @@ internal class Outbox(
     }
 
     /** Unless the entry went elsewhere while its item was being read. */
-    private suspend fun settle(id: Long, from: OutState, change: (Outgoing) -> Outgoing) {
+    private suspend fun settle(id: Long, from: OutState, asksAnew: Boolean = false, change: (Outgoing) -> Outgoing) {
         if (entries.none { it.id == id && it.state == from }) return
         change(id) { change(it).copy(doneAt = now(), error = null) }
-        entries.firstOrNull { it.id == id }?.let { over(it) }
+        entries.firstOrNull { it.id == id }?.let { over(it, asksAnew) }
     }
 }
 
@@ -233,17 +235,17 @@ internal fun Context.outbox(): Outbox = processOutbox ?: applicationContext.let 
     Outbox(
         CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
         read = { OrcaApi(it.connection).item(it.item.bot, it.item.number) },
-        over = { context.questionOver(it) },
+        over = { entry, asksAnew -> context.questionOver(entry, asksAnew) },
     ) { OrcaApi(it.connection).answer(it.item.bot, it.item.number, it.text, it.questionId) }
 }.also { processOutbox = it }
 
 /** What the app does when an answer from a notification goes through, for one given in the app. */
-private suspend fun Context.questionOver(entry: Outgoing) {
+private suspend fun Context.questionOver(entry: Outgoing, asksAnew: Boolean) {
     val (connection, item) = entry.answer
     val manager = getSystemService(NotificationManager::class.java)
     val tag = notificationTarget("item", item.bot, item.number.toString()).toString()
-    // One that came after the answer asks something else.
-    if (manager.activeNotifications.any { it.tag == tag && it.postTime <= entry.heldAt }) manager.cancel(tag, 0)
+    // The one for another question stays. It may be older than the answer, which can have been sent again since.
+    if (!asksAnew && manager.activeNotifications.any { it.tag == tag && it.postTime <= entry.heldAt }) manager.cancel(tag, 0)
     SecretaryBoardWidgetProvider.requestRefresh(this)
     ForegroundUpdates.publish(connection, ChangeEvent(items = true, summary = false, bots = false, at = 0, board = true))
     QuickMemoWidgetProvider.refresh(this, connection)
