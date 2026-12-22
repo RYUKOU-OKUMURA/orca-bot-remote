@@ -68,7 +68,6 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalConfiguration
@@ -110,7 +109,6 @@ internal fun Page(
     back: (() -> Unit)? = null,
     action: @Composable () -> Unit = {},
     snackbar: SnackbarHostState? = null,
-    container: Color = MaterialTheme.colorScheme.background,
     onTitleClick: (() -> Unit)? = null,
     face: (@Composable () -> Unit)? = null,
     content: @Composable (Modifier) -> Unit,
@@ -120,13 +118,13 @@ internal fun Page(
         contentWindowInsets = ScaffoldDefaults.contentWindowInsets.let {
             if (afloat == 0.dp) it else it.union(WindowInsets.ime).add(WindowInsets(bottom = afloat))
         },
-        containerColor = container,
+        containerColor = MaterialTheme.colorScheme.background,
         contentColor = MaterialTheme.colorScheme.onBackground,
         topBar = {
             Column {
                 TopAppBar(
                     expandedHeight = 56.dp,
-                    colors = TopAppBarDefaults.topAppBarColors(containerColor = container),
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
                     title = {
                         Row(
                             if (onTitleClick == null) Modifier else Modifier.clip(MaterialTheme.shapes.small)
@@ -409,7 +407,6 @@ internal fun HomeScreen(
         back,
         action = { IconButton(onClick = settings) { OrcaIcon(R.drawable.ic_settings, "設定") } },
         snackbar = snackbar,
-        container = MaterialTheme.colorScheme.surfaceContainer,
     ) { modifier ->
         val botError = bots.error
         if (botError != null && bots.data == null) {
@@ -577,7 +574,7 @@ internal fun ChatsScreen(
     Page(bot, back, action = {
         CleanupMenu(bot, model.data?.chats, meta) { archive(bot, it, true) }
         RefreshAction(model)
-    }, snackbar = snackbar, container = MaterialTheme.colorScheme.surfaceContainer) { modifier ->
+    }, snackbar = snackbar) { modifier ->
         Column(modifier) {
             ListRow(
                 title = "新しく頼む",

@@ -57,7 +57,7 @@ private val DarkColors = darkColorScheme(
     background = Color(0xFF0A0A0A), // bgBase
     surface = Color(0xFF171717), // bgPanel
     surfaceContainerLow = Color(0xFF1F1F1F), // composerSurface
-    surfaceContainer = Color(0xFF262626), // bgRaised for the sidebar-style lists
+    surfaceContainer = Color(0xFF262626), // bgRaised for strips, panels and bubbles
     surfaceContainerHigh = Color(0xFF262626), // bgRaised
     secondaryContainer = Color(0xFF404040), // Lighten bgRaised to distinguish expanded rows.
     onSecondaryContainer = Color(0xFFFAFAFA), // textPrimary
@@ -76,7 +76,7 @@ private val LightColors = lightColorScheme(
     background = Color(0xFFFFFFFF), // bgBase
     surface = Color(0xFFFAFAFA), // bgPanel
     surfaceContainerLow = Color(0xFFFFFFFF), // composerSurface
-    surfaceContainer = Color(0xFFF5F5F5), // bgRaised for the sidebar-style lists
+    surfaceContainer = Color(0xFFF5F5F5), // bgRaised for strips, panels and bubbles
     surfaceContainerHigh = Color(0xFFF5F5F5), // bgRaised
     secondaryContainer = Color(0xFFE5E5E5), // borderSubtle as a fill to distinguish expanded rows
     onSecondaryContainer = Color(0xFF0A0A0A), // textPrimary
@@ -88,7 +88,7 @@ private val LightColors = lightColorScheme(
     tertiary = Color(0xFFB9380A), // Darken agentQuestion to reach 4.5:1 on expanded rows.
     outline = Color(0xFF737373), // inputBorder
     outlineVariant = Color(0xFFE5E5E5), // borderSubtle
-    error = Color(0xFFD90014), // Darken statusRed to reach 4.5:1 on list surfaces.
+    error = Color(0xFFD90014), // Darken statusRed to reach 4.5:1 on surfaceContainer.
 )
 
 internal val orcaAccentText: Color
