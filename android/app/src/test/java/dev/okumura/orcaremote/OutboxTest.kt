@@ -291,6 +291,29 @@ class OutboxTest {
     }
 
     @Test
+    fun anotherTokenForTheSameServerSendsWhatTheOldOneCouldNot() = runTest {
+        val renewed = requireNotNull(Connection.parse("https://a.example", "new"))
+        val outbox = outbox()
+        refused = ApiError.UNAUTHORIZED
+        outbox.hold(answer("はい"), 0)
+        pass(0)
+        // Still on its way when the token changes, and refused after that.
+        reply = CompletableDeferred()
+        outbox.hold(answer("あとで", second), 5_000)
+        outbox.use(renewed)
+        assertEquals(listOf(home to "はい", home to "あとで"), posted)
+        reply.complete(Unit)
+        pass(0)
+        assertEquals(listOf(OutState.FAILED, OutState.FAILED), outbox.entries.map { it.state })
+        // Nothing asks for the token any more.
+        assertEquals(listOf(null, null), outbox.entries.map { it.error })
+        refused = null
+        outbox.entries.forEach { outbox.resend(it.answer) }
+        assertEquals(listOf(renewed to "はい", renewed to "あとで"), posted.drop(2))
+        assertNull(outbox.shown)
+    }
+
+    @Test
     fun anotherServerGetsNothingAndTheOldOneStillGetsTheHeldAnswer() = runTest {
         val outbox = outbox()
         refused = ApiError.CONNECTION
@@ -298,7 +321,7 @@ class OutboxTest {
         pass(0)
         reply = CompletableDeferred()
         outbox.hold(answer("あとで", second), 5_000)
-        outbox.leave()
+        outbox.use(requireNotNull(Connection.parse("https://b.example", "t")))
         assertEquals(home to "あとで", posted.last())
         assertEquals(emptyList<Outgoing>(), outbox.entries)
         reply.complete(Unit)

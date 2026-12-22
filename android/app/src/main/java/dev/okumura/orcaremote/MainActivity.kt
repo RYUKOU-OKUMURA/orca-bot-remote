@@ -144,8 +144,8 @@ internal class ConnectionStore(application: Application) : AndroidViewModel(appl
         if (connectionChanged) {
             editor.putString(NotificationConnectionId, java.util.UUID.randomUUID().toString())
             getApplication<Application>().getSystemService(NotificationManager::class.java).cancelAll()
-            getApplication<Application>().outbox().leave()
         }
+        getApplication<Application>().outbox().use(verified)
         if (verified.url != connection?.url) {
             editor.remove("lastMemoBot")
             editor.remove(NotifiedItems)

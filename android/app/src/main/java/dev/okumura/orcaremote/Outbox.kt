@@ -121,10 +121,14 @@ internal class Outbox(
 
     fun noticeShown(entry: Outgoing) = change(entry.id) { it.copy(notice = null) }
 
-    /** For another server: what is held still goes to the one it was meant for, and nothing of it shows any more. */
-    fun leave() {
+    /**
+     * The app talks to [connection] from now on, which was found to work. What is held still goes the way it was meant to. Nothing
+     * of another server's shows any more; what a wrong token kept from the same one can go again.
+     */
+    fun use(connection: Connection) {
         flush()
-        entries = emptyList()
+        entries = entries.filter { it.answer.connection.url == connection.url }
+            .map { it.copy(answer = it.answer.copy(connection = connection), error = null) }
     }
 
     /** An answer of unknown fate has arrived when its question no longer waits. */
@@ -186,7 +190,11 @@ internal class Outbox(
 
     private fun send(id: Long) {
         val answer = entries.firstOrNull { it.id == id }?.answer ?: return
-        fun failed(error: ApiError) = change(id) { it.copy(state = if (it.unsure) OutState.UNKNOWN else OutState.FAILED, error = error) }
+        fun failed(error: ApiError) = change(id) { entry ->
+            // The reason is gone when another token has come into use meanwhile.
+            val reason = error.takeIf { entry.answer.connection.matches(answer.connection) }
+            entry.copy(state = if (entry.unsure) OutState.UNKNOWN else OutState.FAILED, error = reason)
+        }
         change(id) { it.copy(state = OutState.SENDING, sentAt = now(), error = null) }
         scope.launch {
             val error = try {
