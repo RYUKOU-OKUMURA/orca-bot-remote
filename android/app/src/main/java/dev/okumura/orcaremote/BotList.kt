@@ -205,7 +205,7 @@ internal fun BotRow(bot: Bot, mark: BotMark?, open: () -> Unit) = Row(
                 relativeTime(bot.lastActivityAt, compact = true)?.let { Text(it, color = quiet, style = type.bodySmall) }
             }
         }
-        (if (bot.paused) "停止中" else markdownPreview(bot.lastSaid, lines = 2) ?: bot.specialty)?.let {
+        (if (bot.paused) "停止中" else markdownPreview(bot.lastSaid) ?: bot.specialty)?.let {
             Text(it, color = quiet, maxLines = 2, overflow = TextOverflow.Ellipsis, style = type.bodyMedium)
         }
     }
