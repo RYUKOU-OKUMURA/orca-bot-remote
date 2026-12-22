@@ -8,14 +8,11 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -67,7 +64,6 @@ internal fun usageLevel(usedPercent: Int) = when {
     else -> 0
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun QuotaSheet(api: OrcaApi, close: () -> Unit) {
     var quota by remember { mutableStateOf<Quota?>(null) }
@@ -90,12 +86,9 @@ internal fun QuotaSheet(api: OrcaApi, close: () -> Unit) {
             }
         }
     }
-    ModalBottomSheet(onDismissRequest = close, containerColor = MaterialTheme.colorScheme.surface) {
+    OrcaSheet(close) {
         val data = quota
-        Column(
-            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = OrcaInset).padding(bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(20.dp),
-        ) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = OrcaInset), verticalArrangement = Arrangement.spacedBy(20.dp)) {
             if (data == null || data.providers.isEmpty()) {
                 Text("—", Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.onSurfaceVariant)
             } else data.providers.forEach { provider ->
@@ -134,5 +127,5 @@ private fun QuotaRow(window: QuotaWindow, left: Boolean, now: Long) {
 /** The top-bar button that opens the quota sheet (the sheet itself lives in the screen, so it outlives a layout switch). */
 @Composable
 internal fun QuotaButton(open: () -> Unit) {
-    IconButton(onClick = open) { OrcaIcon(R.drawable.ic_quota, "利用枠") }
+    IconButton(onClick = open) { OrcaIcon(R.drawable.ic_quota, "利用枠", Modifier.size(24.dp)) }
 }

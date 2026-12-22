@@ -173,10 +173,6 @@ internal fun ChoiceMenu(
     }
 }
 
-/** The label of [value] (the current value by default), falling back to the raw value, then to [fallback]. */
-internal fun OptionDescriptor.labelOf(value: String? = current, fallback: String = ""): String =
-    choices.firstOrNull { it.value == value }?.label ?: value ?: fallback
-
 /** The model and effort options that have choices to show, in chip order. */
 internal fun ChatOptions?.chipMenus(): List<Pair<String, OptionDescriptor>> =
     listOfNotNull(this?.model?.let { "model" to it }, this?.effort?.let { "effort" to it })
@@ -185,19 +181,31 @@ internal fun ChatOptions?.chipMenus(): List<Pair<String, OptionDescriptor>> =
 /** The value to send for a pick, or null when it is already current. */
 internal fun OptionDescriptor.switchTarget(value: String?): String? = value?.takeIf { it != current }
 
-/** Model and effort chips of an open chat; a pick that is already current sends nothing. */
-@Composable
-internal fun ChatOptionChips(
-    options: ChatOptions?, modifier: Modifier, enabled: Boolean, switch: (name: String, value: String) -> Unit,
-) {
-    val menus = options.chipMenus()
-    if (menus.isEmpty()) return
-    FlowRow(modifier, horizontalArrangement = Arrangement.spacedBy(8.dp), itemVerticalAlignment = Alignment.CenterVertically) {
-        menus.forEach { (name, option) ->
-            ChoiceMenu(
-                option.labelOf(fallback = if (name == "model") "モデル" else "推論"),
-                option.choices.map { it.value to it.label }, option.current, enabled,
-            ) { value -> option.switchTarget(value)?.let { switch(name, it) } }
+/** Switches an open chat's model or effort by itself: the draft, attachments and skills stay, unlike with the slash command. */
+internal class OptionSwitch(private val commands: ScreenModel<ChatCommands>, private val run: suspend (name: String, value: String) -> Unit) {
+    /** Just tapped, and shown as chosen until the server's own list says so. */
+    var picked by mutableStateOf<Pair<String, String>?>(null)
+        private set
+    /** The change is on its way; until it ends nothing else goes to the chat. */
+    var switching by mutableStateOf(false)
+        private set
+    /** Also not while the list reloads: its efforts may still belong to the previous model. */
+    val ready get() = !switching && !commands.loading
+
+    suspend fun start(name: String, value: String, failed: (ApiError) -> Unit) {
+        if (!ready) return
+        switching = true
+        picked = name to value
+        try {
+            run(name, value)
+        } catch (failure: ApiFailure) {
+            picked = null
+            failed(failure.error)
+        } finally {
+            switching = false
         }
+        // Also after a failure: the switch may have landed even when the reply was lost.
+        commands.load(afterCurrent = true)
+        picked = null
     }
 }

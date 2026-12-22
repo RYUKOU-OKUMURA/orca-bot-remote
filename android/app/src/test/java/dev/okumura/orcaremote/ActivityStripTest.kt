@@ -42,6 +42,14 @@ class ActivityStripTest {
     }
 
     @Test
+    fun theLineUnderTheNewestMessageLeavesOutZerosAndWhatWaits() {
+        val groups = BoardSnapshot(activity = BoardActivity(ActivityGroup(2, listOf(row(1))), ActivityGroup(1, listOf(row(2))), ActivityGroup()))
+            .stripGroups(today, zone)
+        assertEquals(listOf(StripGroup.WORKING), groups.nowGroups())
+        assertTrue(emptyMap<StripGroup, StripGroupView>().nowGroups().isEmpty())
+    }
+
+    @Test
     fun doneOverTheRowCapReportsTheRest() {
         val rows = (1L..24L).map { row(it, at(12)) }
         val done = BoardSnapshot(activity = BoardActivity(done = ActivityGroup(24, rows))).stripGroups(today, zone).getValue(StripGroup.DONE)

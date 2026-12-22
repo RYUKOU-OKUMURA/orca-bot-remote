@@ -20,9 +20,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 
+internal class AttachmentChooser(val images: () -> Unit, val files: () -> Unit)
+
+/** Must stay on the screen while the system's picker is open, or the picked files are lost. */
 @Composable
-internal fun AttachmentPicker(draft: ChatDraft, enabled: Boolean) {
-    var menu by remember { mutableStateOf(false) }
+internal fun rememberAttachmentChooser(draft: ChatDraft, enabled: Boolean): AttachmentChooser {
     val scope = rememberCoroutineScope()
     val resolver = LocalContext.current.contentResolver
     val onResult: (List<Uri>) -> Unit = { uris ->
@@ -30,6 +32,16 @@ internal fun AttachmentPicker(draft: ChatDraft, enabled: Boolean) {
     }
     val images = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(draft.limits.count), onResult)
     val files = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments(), onResult)
+    return AttachmentChooser(
+        { images.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+        { files.launch(arrayOf("*/*")) },
+    )
+}
+
+@Composable
+internal fun AttachmentPicker(draft: ChatDraft, enabled: Boolean) {
+    var menu by remember { mutableStateOf(false) }
+    val choose = rememberAttachmentChooser(draft, enabled)
     Box {
         IconButton(onClick = { menu = true }, enabled = enabled && !draft.reading) {
             OrcaIcon(R.drawable.ic_attach, "ファイルや画像を添付")
@@ -37,11 +49,11 @@ internal fun AttachmentPicker(draft: ChatDraft, enabled: Boolean) {
         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
             DropdownMenuItem(text = { Text("画像を選ぶ") }, onClick = {
                 menu = false
-                images.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                choose.images()
             })
             DropdownMenuItem(text = { Text("ファイルを選ぶ") }, onClick = {
                 menu = false
-                files.launch(arrayOf("*/*"))
+                choose.files()
             })
         }
     }

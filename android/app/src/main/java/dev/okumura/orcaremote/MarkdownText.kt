@@ -10,6 +10,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -17,6 +18,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
@@ -26,12 +28,14 @@ import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.LinkInteractionListener
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
@@ -39,10 +43,25 @@ import org.commonmark.ext.gfm.tables.TableBlock
 import org.commonmark.ext.gfm.tables.TableCell
 import org.commonmark.node.*
 
+/** [gap] stands between the blocks. */
 @Composable
-internal fun MarkdownText(text: String, modifier: Modifier = Modifier) {
+internal fun MarkdownText(text: String, modifier: Modifier = Modifier, gap: Dp = 6.dp) {
     val document = remember(text) { parseMarkdown(text) }
-    Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) { MarkdownChildren(document) }
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(gap)) { MarkdownChildren(document) }
+}
+
+/** True inside a selection that runs across blocks, where a block must not start one of its own. */
+internal val LocalSharedSelection = staticCompositionLocalOf { false }
+
+/** Text as its surroundings want it: in a reply a long press copies the whole of it; elsewhere it is selectable, alone or with its neighbours. */
+@Composable
+private fun BodyText(text: AnnotatedString, modifier: Modifier, style: TextStyle, softWrap: Boolean = true) {
+    val press = LocalReplyPress.current
+    when {
+        press != null -> Text(text, Modifier.replyWords(press).then(modifier), style = style, softWrap = softWrap)
+        LocalSharedSelection.current -> Text(text, modifier, style = style, softWrap = softWrap)
+        else -> SelectionContainer { Text(text, modifier, style = style, softWrap = softWrap) }
+    }
 }
 
 @Composable
@@ -62,7 +81,7 @@ private fun InlineText(node: Node, modifier: Modifier = Modifier, style: TextSty
         }
         markdownInline(node, background, accent, openLink)
     }
-    SelectionContainer { Text(annotated, modifier, style = style) }
+    BodyText(annotated, modifier, style)
 }
 
 internal inline fun Node.forEachVisibleBlock(render: (Node) -> Unit) {
@@ -93,8 +112,10 @@ private fun MarkdownChildren(parent: Node) {
                     for ((index, item) in block.children().withIndex()) {
                         val marker = start?.let { (it + index).toString().padStart(digits, '\u2007') + "." } ?: "•"
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(marker, Modifier.widthIn(min = 18.dp),
-                                textAlign = TextAlign.End, style = MaterialTheme.typography.bodyLarge)
+                            DisableSelection {
+                                Text(marker, Modifier.widthIn(min = 18.dp),
+                                    textAlign = TextAlign.End, style = MaterialTheme.typography.bodyLarge)
+                            }
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 MarkdownChildren(item)
                             }
@@ -110,7 +131,9 @@ private fun MarkdownChildren(parent: Node) {
                 }
             }
             is ThematicBreak -> HorizontalDivider(color = colors.outlineVariant)
-            is FencedCodeBlock -> if (block.isMermaid) MermaidDiagram(block.literal) else CodeBlock(block.literal, block.language)
+            // A picture has nothing to select, so there its source stands instead.
+            is FencedCodeBlock -> if (block.isMermaid && !LocalSharedSelection.current) MermaidDiagram(block.literal)
+                else CodeBlock(block.literal, block.language)
             is IndentedCodeBlock -> CodeBlock(block.literal, "")
             is TableBlock -> MarkdownTable(block)
             else -> InlineText(block)
@@ -126,16 +149,16 @@ internal fun CodeBlock(source: String, language: String) {
     val shape = MaterialTheme.shapes.small
     Column(Modifier.fillMaxWidth().background(colors.surfaceContainer, shape)
         .border(1.dp, colors.outlineVariant, shape).padding(horizontal = 12.dp, vertical = 4.dp)) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text(language, Modifier.weight(1f), color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
-            OrcaTextButton(onClick = {
-                scope.launch { clipboard.setClipEntry(ClipEntry(ClipData.newPlainText(language, source))) }
-            }) { Text("コピー") }
+        DisableSelection {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(language, Modifier.weight(1f), color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                OrcaTextButton(onClick = {
+                    scope.launch { clipboard.setClipEntry(ClipEntry(ClipData.newPlainText(language, source))) }
+                }) { Text("コピー") }
+            }
         }
-        SelectionContainer {
-            Text(source.removeSuffix("\n"), Modifier.horizontalScroll(rememberScrollState()).padding(bottom = 8.dp),
-                style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace), softWrap = false)
-        }
+        BodyText(AnnotatedString(source.removeSuffix("\n")), Modifier.horizontalScroll(rememberScrollState()).padding(bottom = 8.dp),
+            MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace), softWrap = false)
     }
 }
 

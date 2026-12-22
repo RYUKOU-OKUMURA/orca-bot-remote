@@ -1,9 +1,12 @@
 package dev.okumura.orcaremote
 
 import androidx.lifecycle.SavedStateHandle
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
@@ -22,6 +25,8 @@ class GroupChatTest {
     private val pages = Channel<Any>(Channel.UNLIMITED)
     private val posts = mutableListOf<GroupOperation>()
     private var outcome: ApiError? = null
+    /** Holds back the answer to a send until it completes. */
+    private var answer = CompletableDeferred(Unit)
     private var stored: String? = null
     /** Mimics SharedPreferences: memory takes the value even when the disk write then fails. */
     private var saveFails: Boolean? = null // null: saves; false: commit returns false; true: throws
@@ -43,9 +48,13 @@ class GroupChatTest {
             saveFails == null
         },
         fetch = { pages.receive().let { it as? GroupMessages ?: throw ApiFailure(it as ApiError) } },
-        post = { op -> posts += op; outcome?.let { throw ApiFailure(it) } },
+        post = { op -> posts += op; answer.await(); outcome?.let { throw ApiFailure(it) } },
         newId = { "id-${++ids}" },
     )
+
+    private fun GroupChat.refresh(quiet: Boolean = false) {
+        viewModelScope.launch { load(quiet = quiet) }
+    }
 
     private fun GroupChat.loaded(page: GroupMessages) = apply {
         pages.trySend(page)
@@ -86,6 +95,23 @@ class GroupChatTest {
         chat.send()
         main.scheduler.runCurrent()
         assertEquals(4L, posts.single().revision)
+    }
+
+    @Test
+    fun aQuietReadUnderWayHoldsUpNoConfirmationAndStillAsksAgainForWhatItBrings() {
+        val chat = chat().loaded(page(3))
+        chat.edit("全員へ")
+        chat.loaded(page(4))
+        chat.refresh(quiet = true)
+        main.scheduler.runCurrent()
+        assertFalse(chat.loading)
+        chat.confirm(chat.data!!.addressee)
+        assertTrue(chat.canSend)
+        pages.trySend(page(5))
+        main.scheduler.runCurrent()
+        assertEquals(4L, chat.addressee?.revision)
+        assertFalse(chat.canSend)
+        assertEquals("全員へ", chat.draft)
     }
 
     @Test
@@ -312,6 +338,62 @@ class GroupChatTest {
         assertNull(stored)
         assertEquals("", chat.draft)
         assertEquals(2, posts.size)
+    }
+
+    @Test
+    fun aSendThatArrivedFreesTheBoxWhileTheReadsAroundItHang() {
+        val chat = chat().loaded(page(3))
+        chat.refresh() // Under way before the send, and not answered yet.
+        main.scheduler.runCurrent()
+        chat.edit("全員へ")
+        chat.send()
+        main.scheduler.runCurrent()
+        assertFalse(chat.sending)
+        assertNull(stored)
+        assertEquals("", chat.draft)
+        assertEquals(posts, chat.sent)
+
+        // That earlier read may not know the message yet: it stays on screen until the read after the send is in.
+        pages.trySend(page(3))
+        main.scheduler.runCurrent()
+        assertEquals(posts, chat.sent)
+        chat.edit("次")
+        assertTrue(chat.canSend)
+        pages.trySend(page(3, "id-1"))
+        main.scheduler.runCurrent()
+        assertTrue(chat.sent.isEmpty())
+    }
+
+    @Test
+    fun aSentMessageIsNeverShownTwice() {
+        val chat = chat().loaded(page(3))
+        chat.refresh()
+        main.scheduler.runCurrent()
+        chat.edit("全員へ")
+        chat.send()
+        main.scheduler.runCurrent()
+        pages.trySend(page(3, "id-1")) // The read from before the send already has it.
+        main.scheduler.runCurrent()
+        assertTrue(chat.sent.isEmpty())
+    }
+
+    @Test
+    fun aMessageReadBeforeItsSendIsAnsweredIsNotShownTwiceEither() {
+        val chat = chat().loaded(page(3))
+        chat.refresh()
+        main.scheduler.runCurrent()
+        answer = CompletableDeferred()
+        chat.edit("全員へ")
+        chat.send()
+        main.scheduler.runCurrent()
+        pages.trySend(page(3, "id-1"))
+        main.scheduler.runCurrent()
+        assertTrue(chat.sending)
+        answer.complete(Unit)
+        main.scheduler.runCurrent()
+        assertFalse(chat.sending)
+        // The read after the send is still under way.
+        assertEquals(listOf("id-1"), chat.data!!.messages.map { it.id } + chat.sent.map { it.messageId })
     }
 
     private fun uncertain(text: String = "全員へ"): GroupOperation {

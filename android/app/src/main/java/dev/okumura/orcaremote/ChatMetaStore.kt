@@ -14,6 +14,8 @@ internal data class BotMeta(
     val pins: Set<String> = emptySet(),
     /** chatId → that chat's lastActivityAt when archived; newer activity brings it back. */
     val archived: Map<String, Long> = emptyMap(),
+    /** The bot's face as last seen, so a conversation opens with it; "" is a bot without one, null one never seen. */
+    val avatar: String? = null,
 )
 
 /** What an archive changed, so the snackbar can put pins and read marks back. */
@@ -42,6 +44,7 @@ internal class ChatMetaStore(
     }
 
     fun observeBots(list: List<Bot>) {
+        observeFaces(list)
         if (homeInitialized) return
         list.forEach { bot ->
             val old = meta(bot.name)
@@ -50,6 +53,10 @@ internal class ChatMetaStore(
         homeInitialized = true
         finishHomeBaseline()
     }
+
+    fun observeFaces(list: List<Bot>) = list.forEach { save(it.name, meta(it.name).copy(avatar = it.avatar.orEmpty())) }
+
+    fun avatar(bot: String): String? = bots[bot]?.avatar
 
     fun observeChats(bot: String, chats: List<Chat>) {
         val old = meta(bot)
@@ -63,10 +70,14 @@ internal class ChatMetaStore(
         save(bot, old.copy(initialized = true, readAt = baseline, read = read, activity = activity, archived = archived))
     }
 
-    fun markRead(bot: String, id: String, at: Long = System.currentTimeMillis()) {
+    /** Up to [at], and whatever a list knows of the chat by now. */
+    fun markRead(bot: String, id: String, at: Long = System.currentTimeMillis()) =
+        markReadUntil(bot, id, maxOf(at, meta(bot).activity[id] ?: 0))
+
+    /** Up to [at] and no further: what only a list knows of stays unread. */
+    fun markReadUntil(bot: String, id: String, at: Long) {
         val old = meta(bot)
-        val time = maxOf(at, old.activity[id] ?: 0, old.read[id] ?: 0)
-        save(bot, old.copy(read = old.read + (id to time)))
+        save(bot, old.copy(read = old.read + (id to maxOf(at, old.read[id] ?: 0))))
     }
 
     fun markNotificationRead(bot: String, id: String, activityAt: Long) {

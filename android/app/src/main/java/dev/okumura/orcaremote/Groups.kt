@@ -2,47 +2,48 @@ package dev.okumura.orcaremote
 
 import android.content.Context
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.liveRegion
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
-import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.repeatOnLifecycle
+import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import java.util.UUID
 import kotlinx.coroutines.launch
@@ -193,6 +194,9 @@ internal class GroupChat(
         private set
     var sendError by mutableStateOf<ApiError?>(null)
         private set
+    /** Arrived, but not in the page on screen yet. */
+    var sent by mutableStateOf(emptyList<GroupOperation>())
+        private set
 
     val needsConfirm: Boolean get() = data.let { it != null && (it.addressee != addressee || conflicted) }
     val canConfirm: Boolean
@@ -212,17 +216,17 @@ internal class GroupChat(
         savedState["draft"] = text
     }
 
-    fun refresh() {
-        viewModelScope.launch { load() }
-    }
-
-    suspend fun load(afterCurrent: Boolean = false) {
+    /** [quiet] is the screen's own repeated read: it does not hold up the confirmation, which checks what it approves by itself. */
+    suspend fun load(afterCurrent: Boolean = false, quiet: Boolean = false) {
         if (afterCurrent) loadMutex.lock() else if (!loadMutex.tryLock()) return
-        loading = true
+        loading = !quiet
         try {
             val started = ++loadsStarted
+            val arrived = sent
             val page = fetch()
             data = page
+            // A read that began before a send may not know it yet.
+            sent = sent.filter { op -> op !in arrived && page.messages.none { it.id == op.messageId } }
             loadError = null
             if (addressee == null) pin(page.addressee)
             if (conflicted && started > conflictMark) refreshedAfterConflict = true
@@ -308,7 +312,10 @@ internal class GroupChat(
                 checkedSinceAttempt = false
                 if (failure == null) {
                     settle(op)
-                    load(afterCurrent = true)
+                    // A read from before the send may have brought it already.
+                    if (data?.messages.orEmpty().none { it.id == op.messageId }) sent = sent + op
+                    // On its own: a read can take a minute, and the owner may go on writing.
+                    viewModelScope.launch { load(afterCurrent = true) }
                     return@launch
                 }
                 sendError = failure.error
@@ -355,8 +362,9 @@ internal class GroupChat(
 private fun Context.groupOperations() = getSharedPreferences("groupOperations", Context.MODE_PRIVATE)
 
 /** One group's latest messages and a box that sends only to this group. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun GroupScreen(api: OrcaApi, groupId: String, name: String, back: () -> Unit, settings: () -> Unit) {
+internal fun GroupScreen(api: OrcaApi, meta: ChatMetaStore, groupId: String, name: String, back: () -> Unit, settings: () -> Unit) {
     val context = LocalContext.current.applicationContext
     val chat: GroupChat = viewModel(key = "group/$groupId") {
         val connection = api.connection.url.toString()
@@ -372,7 +380,10 @@ internal fun GroupScreen(api: OrcaApi, groupId: String, name: String, back: () -
     }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(chat, lifecycle) { lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { chat.load() } }
+    LaunchedEffect(chat, lifecycle) { lifecycle.reread({ rereadEvery(chat.loadError) }, { chat.sending }) { chat.load(quiet = true) } }
+    val retry = rememberRetry(chat.loadError) { chat.load(afterCurrent = true) }
     val listState = rememberLazyListState()
+    val covered = remember { mutableIntStateOf(0) }
     val operation = chat.operation
     LaunchedEffect(operation, chat.sending) { if (operation != null && chat.sending) listState.requestScrollToItem(0) }
     var resend by remember { mutableStateOf(false) }
@@ -380,133 +391,162 @@ internal fun GroupScreen(api: OrcaApi, groupId: String, name: String, back: () -
         resend = false
         chat.retry()
     }
+    var range by remember { mutableStateOf<String?>(null) }
+    range?.let { RangeSheet(it) { range = null } }
+    val pickRange: (String) -> Unit = remember { { range = it } }
+    var voiceNotice by remember { mutableStateOf<String?>(null) }
     // Leaving would cancel the request mid-flight and leave its delivery unknown.
     BackHandler(chat.sending) {}
+    val data = chat.data
     // The newest name the server gave; the route's name only until the first read.
-    val title = chat.data?.target?.name?.takeIf { it.isNotBlank() } ?: name
-    Page(title, back = { if (!chat.sending) back() }, action = {
-        OrcaTextButton(onClick = { chat.refresh() }, enabled = !chat.loading) { Text("更新") }
-    }) { modifier ->
+    val title = data?.target?.name?.takeIf { it.isNotBlank() } ?: name
+    val messages = remember(data) { data?.messages.orEmpty().distinctBy { it.id }.asReversed() }
+    LoadUnseenFaces(api, meta, messages.filter { it.role != "owner" }.map { it.author })
+    val focus = LocalFocusManager.current
+    Page(title, back = { if (!chat.sending) back() }) { modifier ->
         Column(modifier.imePadding()) {
-            Box(Modifier.weight(1f).fillMaxWidth()) {
-                val data = chat.data
-                val error = chat.loadError
-                when {
-                    data == null && error != null -> Column(
-                        Modifier.align(Alignment.Center).padding(24.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(16.dp),
-                    ) {
-                        Text(error.text, color = MaterialTheme.colorScheme.error)
-                        if (error == ApiError.UNAUTHORIZED) OrcaButton(onClick = settings) { Text("設定を開く") }
-                        else OrcaButton(onClick = { chat.refresh() }, enabled = !chat.loading) { Text("再試行") }
-                    }
-                    data == null -> CircularProgressIndicator(Modifier.align(Alignment.Center))
-                    data.messages.isEmpty() && operation == null -> Text("メッセージはまだありません", Modifier.align(Alignment.Center))
-                    else -> LazyColumn(
-                        modifier = Modifier.fillMaxSize(),
-                        state = listState,
-                        reverseLayout = true,
-                        contentPadding = PaddingValues(horizontal = OrcaInset, vertical = OrcaGap),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        if (operation != null) item {
-                            PendingBubble(PendingMessage(operation.text, emptyList()),
-                                if (chat.sending) PendingState.SENDING else PendingState.UNCERTAIN, null)
-                        }
-                        items(data.messages.asReversed()) { message ->
-                            val owner = message.role == "owner"
-                            MessageBubble(MessagePresentation(if (owner) MessageKind.OWNER else MessageKind.OTHER, message.author, message.text))
-                        }
-                        if (data.hasEarlier) item {
-                            Text(
-                                "これより前の発言は省略しています",
-                                Modifier.fillMaxWidth(),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
-                }
-                if (chat.loading && data != null) LinearProgressIndicator(Modifier.fillMaxWidth())
-            }
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            Column(
-                Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface)
-                    .padding(horizontal = OrcaInset, vertical = OrcaGap),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+            val body = Modifier.weight(1f).fillMaxWidth()
+            val loadError = chat.loadError
+            if (data == null) Box(body, Alignment.Center) {
+                if (loadError == null) CircularProgressIndicator() else LoadError(loadError, retry.busy, settings, Modifier, retry.run)
+            } else ChatList(
+                listState, covered, messages.firstOrNull { it.role != "owner" }?.let { ReplyMark(it.id, it.text) },
+                empty = messages.isEmpty() && operation == null && chat.sent.isEmpty(), body,
+                end = { Spacer(Modifier.height(OrcaGap)) },
             ) {
-                val notice = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
-                val error = chat.sendError
-                when {
-                    operation != null && !chat.sending -> {
-                        val data = chat.data
-                        // Why the same operation cannot go again, if it cannot; then only the owner's reading of the conversation ends it.
-                        val stuck = when {
-                            error == ApiError.CONFLICT -> "同じ内容は送り直せませんでした。"
-                            operation.target == null -> "以前の送信は送信先の記録がないため送り直せません。"
-                            data?.target != null && data.addressee != operation.addressee -> "送信先が変わったため同じ内容は送り直せません。"
-                            else -> null
-                        }
-                        Text(when {
-                            stuck != null -> stuck + "会話に届いているかを確かめて選んでください。"
-                            error == null -> ApiError.UNKNOWN_RESULT.text
-                            else -> error.text
-                        }, notice, color = MaterialTheme.colorScheme.error)
-                        if (stuck != null && chat.draft.isNotBlank() && chat.draft != operation.text) Text(
-                            "入力欄に別の文章があるため、下書きには戻せません。",
-                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OrcaTextButton(onClick = chat::markAsSent) { Text("送信済みとして閉じる") }
-                            if (stuck != null) OrcaTextButton(onClick = chat::markAsNotSent, enabled = chat.canMarkAsNotSent) {
-                                Text("未着として下書きに戻す")
-                            } else OrcaTextButton(onClick = { resend = true }, enabled = chat.canRetry) { Text("同じ内容で再送") }
-                        }
-                    }
-                    chat.needsConfirm -> {
-                        val shown = chat.data?.addressee
-                        // The server answers 409 alike for a changed group and for a refused @mention or replier;
-                        // only a changed revision or target tells them apart, so an unchanged one points at the text.
-                        Text(if (shown != chat.addressee) "送信先のグループが変わりました。最新の会話を確認してから送ってください。"
-                            else "送れませんでした。@での宛先指定や返信の担当を見直すか、最新の会話を確認してください。",
-                            notice, color = MaterialTheme.colorScheme.error)
-                        val target = shown?.target
-                        if (target != null) GroupTargetSummary(target, title)
-                        else Text(MissingTarget, color = MaterialTheme.colorScheme.error)
-                        // Captures the revision and target drawn above, so a read landing before the tap is never approved unseen.
-                        OrcaTextButton(onClick = { shown?.let(chat::confirm) }, enabled = chat.canConfirm) { Text("この送信先で続ける") }
-                    }
-                    chat.data != null && chat.data?.target == null -> Text(MissingTarget, notice, color = MaterialTheme.colorScheme.error)
-                    error != null -> Text(error.text, notice, color = MaterialTheme.colorScheme.error)
+                if (operation != null) item("operation") {
+                    PendingBubble(PendingMessage(operation.text, emptyList()),
+                        if (chat.sending) PendingState.SENDING else PendingState.UNCERTAIN, null)
                 }
-                if (error == ApiError.UNAUTHORIZED) OrcaTextButton(onClick = settings) { Text("設定を開く") }
-                if (chat.loadError != null && chat.data != null) Text(chat.loadError!!.text,
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-                if (chat.data != null) Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    DraftField(chat.draft, chat::edit, "$title に送る", Modifier.weight(1f), readOnly = chat.sending)
-                    OrcaButton(onClick = chat::send, enabled = chat.canSend) {
-                        if (chat.sending) CircularProgressIndicator(
-                            Modifier.size(20.dp).semantics { stateDescription = "送信中" }, strokeWidth = 2.dp,
-                        ) else Text("送信")
+                items(chat.sent.asReversed()) {
+                    PendingBubble(PendingMessage(it.text, emptyList()), PendingState.SENT, if (loadError != null) "会話の更新に失敗" else null)
+                }
+                itemsIndexed(messages, key = { _, message -> message.id }) { index, message ->
+                    if (message.role == "owner") Spoken("あなた") { OwnerBubble(message.text) }
+                    else {
+                        val continues = messages.getOrNull(index + 1)?.let { it.role == message.role && it.author == message.author } == true
+                        Column(Modifier.padding(top = if (continues) OrcaGap else MessageGap)) {
+                            if (!continues) Speaker(message.author, meta.avatar(message.author))
+                            Reply(message.text, pickRange)
+                        }
                     }
+                }
+                if (data.hasEarlier) item("earlier") {
+                    Text(
+                        "これより前の発言は省略しています",
+                        Modifier.fillMaxWidth().padding(top = OrcaGap),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            val error = chat.sendError
+            val stopped = operation != null && !chat.sending || chat.needsConfirm || data != null && data.target == null || error != null
+            val slot = dockSlot(WindowInsets.isImeVisible, notice = voiceNotice, stopped = stopped, loadError = loadError.takeIf { data != null })
+            val act: (SlotAction) -> Unit = {
+                when (it) {
+                    SlotAction.SETTINGS -> settings()
+                    SlotAction.CLOSE -> voiceNotice = null
+                    else -> retry.run()
+                }
+            }
+            ChatDock(
+                slot, retry.busy, act, covered,
+                panel = if (!stopped) null else {
+                    {
+                        SlotPanel {
+                            val lines = @Composable { if (slot is DockSlot.Notice) SlotLines(slot, retry.busy, act) }
+                            // The way out comes first: here often only a new read, below the two buttons of the operation.
+                            if (operation == null) lines()
+                            when {
+                                operation != null && !chat.sending -> {
+                                    // Why the same operation cannot go again, if it cannot; then only the owner's reading of the conversation ends it.
+                                    val stuck = when {
+                                        error == ApiError.CONFLICT -> "同じ内容は送り直せませんでした。"
+                                        operation.target == null -> "以前の送信は送信先の記録がないため送り直せません。"
+                                        data?.target != null && data.addressee != operation.addressee -> "送信先が変わったため同じ内容は送り直せません。"
+                                        else -> null
+                                    }
+                                    PanelText(when {
+                                        stuck != null -> stuck + "会話に届いているかを確かめて選んでください。"
+                                        error == null -> ApiError.UNKNOWN_RESULT.text
+                                        else -> error.text
+                                    })
+                                    if (stuck != null && chat.draft.isNotBlank() && chat.draft != operation.text) Text(
+                                        "入力欄に別の文章があるため、下書きには戻せません。",
+                                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    PanelButtons {
+                                        SlotButton("送信済みとして閉じる", click = chat::markAsSent)
+                                        if (stuck != null) SlotButton("未着として下書きに戻す", chat.canMarkAsNotSent, chat::markAsNotSent)
+                                        else SlotButton("同じ内容で再送", chat.canRetry) { resend = true }
+                                    }
+                                }
+                                chat.needsConfirm -> {
+                                    val shown = data?.addressee
+                                    // The server answers 409 alike for a changed group and for a refused @mention or replier;
+                                    // only a changed revision or target tells them apart, so an unchanged one points at the text.
+                                    PanelText(if (shown != chat.addressee) "送信先のグループが変わりました。最新の会話を確認してから送ってください。"
+                                        else "送れませんでした。@での宛先指定や返信の担当を見直すか、最新の会話を確認してください。")
+                                    val target = shown?.target
+                                    if (target != null) GroupTargetSummary(target, title) else PanelText(MissingTarget)
+                                    // Captures the revision and target drawn above, so a read landing before the tap is never approved unseen.
+                                    PanelButtons { SlotButton("この送信先で続ける", chat.canConfirm) { shown?.let(chat::confirm) } }
+                                }
+                                data != null && data.target == null -> PanelText(MissingTarget)
+                                error != null -> PanelText(error.text)
+                            }
+                            if (error == ApiError.UNAUTHORIZED && loadError != error) PanelButtons { SlotButton("設定を開く", click = settings) }
+                            if (operation != null) lines()
+                        }
+                    }
+                },
+            ) {
+                // The draft lives in the chat; only the cursor lives here, at the end whenever something else changed the text.
+                var field by remember { mutableStateOf(TextFieldValue()) }
+                ChatInput(
+                    field.takeIf { it.text == chat.draft } ?: TextFieldValue(chat.draft, TextRange(chat.draft.length)),
+                    {
+                        field = it
+                        if (it.text != chat.draft) chat.edit(it.text)
+                    },
+                    "$title に送る",
+                    locked = chat.sending, sending = chat.sending, canSend = chat.canSend,
+                    send = {
+                        focus.clearFocus()
+                        chat.send()
+                    },
+                ) {
+                    VoiceInput(!chat.sending, autoStart = false, icon = 24.dp, failed = { voiceNotice = it },
+                        spoken = { if (!chat.sending) chat.edit(appendSpeech(chat.draft, it)) })
                 }
             }
         }
     }
 }
 
-private const val MissingTarget = "送信先の情報を読み取れないため送れません。更新してください。"
+@Composable
+private fun Speaker(name: String, avatar: String?) = Row(
+    Modifier.padding(bottom = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
+) {
+    BotFace(name, avatar, 28.dp)
+    Text(name, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelLarge)
+}
+
+@Composable
+private fun PanelText(text: String) = Text(text, Modifier.padding(top = OrcaGap, end = OrcaGap), style = MaterialTheme.typography.bodyMedium)
+
+@Composable
+private fun PanelButtons(buttons: @Composable () -> Unit) = FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) { buttons() }
+
+private const val MissingTarget = "送信先の情報を読み取れないため送れません。"
 
 /** What a confirmation approves: the group's name, everyone in it and who replies, exactly as the server put them. */
 @Composable
 private fun GroupTargetSummary(target: GroupTarget, title: String) {
     SelectionContainer {
-        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(title, style = MaterialTheme.typography.titleSmall)
+        Column(Modifier.padding(top = 8.dp, end = OrcaGap), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(title, style = MaterialTheme.typography.labelLarge)
             Text("参加者：" + target.members.joinToString("、") { it.name }, style = MaterialTheme.typography.bodyMedium)
             Text("返信：" + target.replyTo, style = MaterialTheme.typography.bodyMedium)
         }

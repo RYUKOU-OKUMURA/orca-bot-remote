@@ -1,14 +1,11 @@
 package dev.okumura.orcaremote
 
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.style.TextOverflow
@@ -46,30 +43,38 @@ internal fun OptionDescriptor?.resolveValue(argument: String): String? {
 }
 
 @Composable
-private fun Suggestion(name: String, hint: String?, description: String, skill: Boolean, click: () -> Unit) {
-    Column(Modifier.fillMaxWidth().clickable(onClick = click).padding(horizontal = 12.dp, vertical = 6.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            if (skill) Badge { Text("スキル") }
-            Text("/$name", style = MaterialTheme.typography.titleSmall)
-            if (!hint.isNullOrBlank()) Text(hint, style = MaterialTheme.typography.labelSmall)
+private fun Suggestion(name: String, hint: String?, description: String, click: () -> Unit) {
+    val quiet = MaterialTheme.colorScheme.onSurfaceVariant
+    Column(Modifier.fillMaxWidth().clickable(onClick = click).heightIn(min = 53.dp).padding(horizontal = 20.dp, vertical = 4.dp),
+        verticalArrangement = Arrangement.Center) {
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("/$name", Modifier.alignByBaseline(), style = MaterialTheme.typography.labelLarge)
+            if (!hint.isNullOrBlank()) Text(hint, Modifier.alignByBaseline(), color = quiet, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                style = MaterialTheme.typography.bodySmall)
         }
-        if (description.isNotBlank()) Text(description, style = MaterialTheme.typography.bodySmall,
-            maxLines = 2, overflow = TextOverflow.Ellipsis)
+        if (description.isNotBlank()) Text(description, color = quiet, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
     }
 }
 
+/** The message box of a chat with its line on top. [ready] once the history has shown; until then nothing can be sent. */
 @Composable
-internal fun ColumnScope.ConversationInput(
+internal fun ConversationInput(
     sender: SendModel<String>,
     catalog: ChatCommands?,
-    busy: Boolean = false,
-    chips: @Composable RowScope.(Modifier) -> Unit = {},
+    ready: Boolean,
+    busy: Boolean,
+    slot: DockSlot?,
+    slotBusy: Boolean,
+    act: (SlotAction) -> Unit,
+    covered: MutableIntState,
+    openWaiting: (DockSlot.Waiting) -> Unit,
+    openAdd: () -> Unit,
     run: (CommandInput, Boolean) -> Unit,
 ) {
     val focus = LocalFocusManager.current
     val chat = requireNotNull(sender.chat)
     val enabled = !busy && !sender.sending && sender.result == null && !chat.reading
-    var dialog by remember { mutableStateOf<String?>(null) }
+    var clearing by remember { mutableStateOf(false) }
     var resend by remember { mutableStateOf<(() -> Unit)?>(null) }
 
     fun guarded(action: (Boolean) -> Unit) {
@@ -85,64 +90,38 @@ internal fun ColumnScope.ConversationInput(
         if (!sender.canStartCommand()) return
         if (clearQuery) sender.draft = ""
         when (command.name) {
-            "clear" -> dialog = "clear"
+            "clear" -> clearing = true
             "model", "effort" -> {
-                val option = catalog.option(command.name)
                 val argument = command.argument
-                when {
-                    argument == null && option?.choices.isNullOrEmpty() -> chat.notice = "選択肢を取得できません。会話を更新してください"
-                    argument == null -> dialog = command.name
-                    else -> {
-                        val value = option.resolveValue(argument)
-                        if (value == null) chat.notice = "一覧にある値または表示名を入力してください"
-                        else execute(CommandInput(command.name, value))
-                    }
+                if (argument == null) {
+                    sender.draft = ""
+                    openAdd()
+                } else {
+                    val value = catalog.option(command.name).resolveValue(argument)
+                    if (value == null) chat.notice = "一覧にある値または表示名を入力してください"
+                    else execute(CommandInput(command.name, value))
                 }
             }
             else -> execute(command)
         }
     }
 
-    if (dialog == "clear") AlertDialog(
-        onDismissRequest = { dialog = null },
+    if (clearing) AlertDialog(
+        onDismissRequest = { clearing = false },
         text = { Text("この会話をリセットしますか？") },
-        confirmButton = { OrcaTextButton(onClick = { dialog = null; execute(CommandInput("clear")) }) { Text("リセット") } },
-        dismissButton = { OrcaTextButton(onClick = { dialog = null }) { Text("キャンセル") } },
-    ) else dialog?.let { name ->
-        val option = catalog.option(name)
-        AlertDialog(
-            onDismissRequest = { dialog = null },
-            title = { Text(if (name == "model") "モデルを選択" else "推論強度を選択") },
-            text = {
-                LazyColumn(Modifier.heightIn(max = 320.dp)) {
-                    items(option?.choices.orEmpty()) { choice ->
-                        TextButton(onClick = { dialog = null; execute(CommandInput(name, choice.value)) }) {
-                            Text(if (choice.value == option?.current) "✓ ${choice.label}" else choice.label)
-                        }
-                    }
-                }
-            },
-            confirmButton = { OrcaTextButton(onClick = { dialog = null }) { Text("閉じる") } },
-        )
-    }
+        confirmButton = { OrcaTextButton(onClick = { clearing = false; execute(CommandInput("clear")) }) { Text("リセット") } },
+        dismissButton = { OrcaTextButton(onClick = { clearing = false }) { Text("キャンセル") } },
+    )
     resend?.let { action -> ResendDialog({ resend = null }) { resend = null; action() } }
 
-    AttachmentPreview(chat, enabled)
-    if (chat.skills.isNotEmpty()) Row(
-        Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        chat.skills.forEach { skill ->
-            InputChip(selected = true, enabled = enabled, onClick = { chat.removeSkill(skill) },
-                label = { Text(skill.name) }, trailingIcon = { OrcaIcon(R.drawable.ic_close, "${skill.name} を外す") })
-        }
-    }
     val query = slashQuery(sender.draft)
-    val suggestions = remember(catalog, query) { query?.let { catalog?.filtered(it) } }
-    if (enabled && suggestions != null && (suggestions.commands.isNotEmpty() || suggestions.skills.isNotEmpty())) {
-        Card(Modifier.weight(1f, fill = false)) {
-            LazyColumn(Modifier.fillMaxWidth().heightIn(max = 220.dp)) {
-                items(suggestions.commands) { cmd ->
-                    Suggestion(cmd.name, cmd.argumentHint, cmd.description, false) {
+    val found = remember(catalog, query) { query?.let { catalog?.filtered(it) } }
+        ?.takeIf { enabled && ready && (it.commands.isNotEmpty() || it.skills.isNotEmpty()) }
+    ChatDock(slot, slotBusy, act, covered, openWaiting, panel = if (found == null || (slot as? DockSlot.Notice)?.pressing == true) null else {
+        {
+            LazyColumn(Modifier.slotPanel(), contentPadding = PaddingValues(top = 8.dp, bottom = 8.dp + SlotTuck)) {
+                items(found.commands) { cmd ->
+                    Suggestion(cmd.name, cmd.argumentHint, cmd.description) {
                         when {
                             cmd.kind == "option" -> select(CommandInput(cmd.name))
                             cmd.kind == "conversation" && cmd.name == "clear" ->
@@ -153,8 +132,8 @@ internal fun ColumnScope.ConversationInput(
                         }
                     }
                 }
-                items(suggestions.skills) { skill ->
-                    Suggestion(skill.name, skill.argumentHint, skill.description, true) {
+                items(found.skills) { skill ->
+                    Suggestion(skill.name, skill.argumentHint, skill.description) {
                         if (skill.path == null) sender.draft = "/${skill.name} " else {
                             chat.addSkill(SkillRef(skill.name, skill.path))
                             sender.draft = ""
@@ -163,23 +142,26 @@ internal fun ColumnScope.ConversationInput(
                 }
             }
         }
-    }
-    // The field gets the full width; attach, voice and the model chips share the row below it.
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Bottom) {
-        DraftField(sender, "メッセージ", Modifier.weight(1f))
-        SendButton(sender, Modifier.widthIn(min = 72.dp), enabled = enabled, onClick = {
-            val text = sender.draft
-            val standalone = chat.skills.isEmpty() && chat.attachments.isEmpty()
-            val command = if (standalone || text == sender.lastCommand) typedCommand(text) else null
-            if (command == null) {
-                val isTextCommand = standalone && catalog.isTextCommand(text)
-                guarded { sender.submit(text, it, showPending = !isTextCommand) }
-            } else select(command)
-        })
-    }
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        AttachmentPicker(chat, enabled)
-        VoiceInput(sender, enabled)
-        chips(Modifier.weight(1f).padding(start = 4.dp))
+    }) {
+        val attached = chat.attachments.isNotEmpty() || chat.skills.isNotEmpty()
+        ChatInput(
+            sender.draftField, sender::edit, "メッセージ",
+            locked = sender.sending || sender.result != null,
+            sending = sender.sending,
+            canSend = ready && enabled && (sender.draft.isNotBlank() || chat.attachments.isNotEmpty()),
+            send = {
+                focus.clearFocus()
+                val text = sender.draft
+                val standalone = chat.skills.isEmpty() && chat.attachments.isEmpty()
+                val command = if (standalone || text == sender.lastCommand) typedCommand(text) else null
+                if (command == null) {
+                    val isTextCommand = standalone && catalog.isTextCommand(text)
+                    guarded { sender.submit(text, it, showPending = !isTextCommand) }
+                } else select(command)
+            },
+            attached = if (attached) ({ AttachedRow(chat, enabled) }) else null,
+            add = openAdd,
+            addEnabled = enabled,
+        ) { VoiceInput(sender, enabled, icon = 24.dp) }
     }
 }

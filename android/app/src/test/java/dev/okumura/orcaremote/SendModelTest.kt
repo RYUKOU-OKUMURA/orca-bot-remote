@@ -98,6 +98,21 @@ class SendModelTest {
     }
 
     @Test
+    fun closingAFailureKeepsTheReasonOfAMessageStillInItsBubble() {
+        val sender = SendModel<Unit>(state, chat, showPendingMessage = true) { throw ApiFailure(ApiError.WRITE_FAILED) }
+        sender.submit(sender.draft)
+        main.scheduler.runCurrent()
+        sender.errorShown()
+        assertEquals(ApiError.WRITE_FAILED, sender.error)
+        sender.submit("/compact") { throw ApiFailure(ApiError.CONFLICT) }
+        main.scheduler.runCurrent()
+        assertEquals(ApiError.CONFLICT, sender.error)
+        sender.errorShown()
+        assertNull(sender.error)
+        assertEquals("確認", sender.draft)
+    }
+
+    @Test
     fun acknowledgingUncertainDeliveryClearsOnlyWhatWasSent() {
         for (wasCommand in listOf(true, false)) {
             state["draft"] = if (wasCommand) "/compact" else "確認"
