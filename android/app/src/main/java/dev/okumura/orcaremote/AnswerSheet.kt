@@ -4,6 +4,7 @@ import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -913,6 +914,7 @@ internal fun Modifier.docked(start: Dp = 8.dp) = fillMaxWidth().clip(SlotShape).
 @Composable
 internal fun Modifier.afloat() = padding(start = OrcaInset, end = OrcaInset, bottom = 8.dp).fillMaxWidth()
     .clip(MaterialTheme.shapes.extraLarge).background(MaterialTheme.colorScheme.surfaceContainer)
+    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, MaterialTheme.shapes.extraLarge)
     .padding(start = 12.dp, end = 4.dp).heightIn(min = 56.dp)
 
 /** An answer that can still be taken back, or what came of it, with the one thing to do about it. */
