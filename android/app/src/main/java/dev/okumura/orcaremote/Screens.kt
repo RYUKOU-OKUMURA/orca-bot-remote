@@ -359,7 +359,6 @@ internal fun HomeScreen(
     openBot: (String) -> Unit,
     openSummary: () -> Unit,
     openTasks: () -> Unit,
-    openChat: (String, String, String) -> Unit,
     openGroup: (GroupRef) -> Unit,
 ) {
     val context = LocalContext.current.applicationContext
@@ -380,22 +379,14 @@ internal fun HomeScreen(
     val bots = liveScreenModel(api, ScreenUpdates.BOTS, "bots", readBots)
     val summary = liveScreenModel(api, ScreenUpdates.SUMMARY, "summary") { api.summary() }
     val openTaskCount = liveScreenModel(api, ScreenUpdates.TASKS, "home tasks") { api.tasks().tasks.count { !it.done } }
-    var expandedBot by rememberSaveable { mutableStateOf<String?>(null) }
-    var inlineHistory by rememberSaveable(expandedBot) { mutableStateOf(false) }
-    val inlineChats = expandedBot?.let { bot ->
-        liveScreenModel(api, ScreenUpdates.CHATS, "inline chats: $bot") { api.chats(bot).also { meta.observeChats(bot, it.chats) } }
-    }
     val refresh = {
         SecretaryBoardWidgetProvider.requestRefresh(context)
         bots.refresh()
         sidebar.refresh()
         summary.refresh()
         openTaskCount.refresh()
-        inlineChats?.refresh()
-        Unit
     }
     val snackbar = remember { SnackbarHostState() }
-    val archive = archiveWithUndo(meta, snackbar)
     LaunchedEffect(showSuccess) {
         if (showSuccess) {
             snackbar.showSnackbar("接続できました。設定を保存しました")
@@ -434,48 +425,8 @@ internal fun HomeScreen(
                 ) {
                     val botList = bots.data?.let(sheet.outbox::less)
                     if (botList?.isEmpty() == true) item { Text("Bot が見つかりません", Modifier.padding(OrcaInset)) }
-                    fun botRows(bot: Bot, indent: Dp) {
-                        val expanded = expandedBot == bot.name
-                        val chats = if (expanded) meta.split(bot.name, inlineChats?.data?.chats.orEmpty()) else null
-                        item(key = "bot/${bot.id}") {
-                            Box(Modifier.padding(start = indent)) {
-                                BotRow(
-                                    bot, unread = meta.unread(bot),
-                                    expanded = expanded,
-                                    open = { openBot(bot.name) },
-                                    toggle = { expandedBot = if (expanded) null else bot.name },
-                                )
-                            }
-                            if (expanded && inlineChats != null) {
-                                when {
-                                    inlineChats.error == ApiError.UNAUTHORIZED -> OrcaTextButton(
-                                        onClick = settings,
-                                        modifier = Modifier.padding(start = 48.dp),
-                                    ) { Text("設定を開く") }
-                                    inlineChats.error != null -> OrcaTextButton(
-                                        onClick = { openBot(bot.name) },
-                                        modifier = Modifier.padding(start = 48.dp),
-                                    ) { Text("チャット一覧を開く") }
-                                    inlineChats.data == null -> LinearProgressIndicator(
-                                        Modifier.fillMaxWidth().padding(horizontal = 48.dp, vertical = 8.dp),
-                                    )
-                                    chats != null && chats.open.isEmpty() && chats.history.isEmpty() -> Text(
-                                        "チャットはまだありません",
-                                        Modifier.padding(start = 56.dp, top = 8.dp, bottom = 8.dp),
-                                        style = MaterialTheme.typography.bodyMedium,
-                                    )
-                                }
-                            }
-                        }
-                        if (chats != null && inlineChats?.error == null) {
-                            chatGroups(chats, inlineHistory, { inlineHistory = !inlineHistory }, "chat/${bot.id}/",
-                                Modifier.padding(start = 40.dp)) { chat ->
-                                ChatRow(chat, bot.name, meta, Modifier.padding(start = 40.dp), showPreview = false,
-                                    archive = { archive(bot.name, listOf(chat), false) }) {
-                                    openChat(bot.name, chat.id, chat.displayTitle)
-                                }
-                            }
-                        }
+                    fun botRow(bot: Bot, indent: Dp) = item(key = "bot/${bot.id}") {
+                        Box(Modifier.padding(start = indent)) { BotRow(bot, meta.unread(bot)) { openBot(bot.name) } }
                     }
                     fun groupRow(group: GroupRef, indent: Dp) = item(key = "group/${group.id}") {
                         ListRow(title = group.name, onClick = { openGroup(group) }, modifier = Modifier.padding(start = indent),
@@ -492,7 +443,7 @@ internal fun HomeScreen(
                         val indent = if (folder == null) 0.dp else 16.dp
                         if (open) section.entries.forEach { entry ->
                             when (entry) {
-                                is HomeEntry.BotEntry -> botRows(entry.bot, indent)
+                                is HomeEntry.BotEntry -> botRow(entry.bot, indent)
                                 is HomeEntry.GroupEntry -> groupRow(entry.group, indent)
                             }
                         }
@@ -602,14 +553,13 @@ internal fun ChatsScreen(
 
 /** PC tabs first; the other chats wait folded under 履歴. Phone-archived chats are left to the caller. */
 internal fun LazyListScope.chatGroups(
-    groups: ChatGroups, showHistory: Boolean, toggleHistory: () -> Unit, keyPrefix: String = "",
-    headerModifier: Modifier = Modifier, row: @Composable (Chat) -> Unit,
+    groups: ChatGroups, showHistory: Boolean, toggleHistory: () -> Unit, row: @Composable (Chat) -> Unit,
 ) {
-    items(groups.open, key = { keyPrefix + it.id }) { row(it) }
-    if (groups.history.isNotEmpty()) item(key = keyPrefix + "header:history") {
-        FoldHeader("履歴", groups.history.size, showHistory, headerModifier, toggle = toggleHistory)
+    items(groups.open, key = { it.id }) { row(it) }
+    if (groups.history.isNotEmpty()) item(key = "header:history") {
+        FoldHeader("履歴", groups.history.size, showHistory, toggle = toggleHistory)
     }
-    if (showHistory) items(groups.history, key = { keyPrefix + it.id }) { row(it) }
+    if (showHistory) items(groups.history, key = { it.id }) { row(it) }
 }
 
 /** Archives [chats] and offers to undo it from the snackbar. */

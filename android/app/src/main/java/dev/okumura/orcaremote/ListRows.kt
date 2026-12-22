@@ -3,7 +3,6 @@ package dev.okumura.orcaremote
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
@@ -18,7 +17,6 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconToggleButton
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -53,54 +51,38 @@ internal fun OrcaIcon(
 ) = Icon(painterResource(id), description, modifier, tint)
 
 @Composable
-internal fun BotRow(bot: Bot, unread: Boolean, expanded: Boolean, open: () -> Unit, toggle: () -> Unit) {
+internal fun BotRow(bot: Bot, unread: Boolean, open: () -> Unit) {
     val colors = MaterialTheme.colorScheme
-    val shape = MaterialTheme.shapes.small
     val pausedWithPendingItems = bot.paused && bot.needsYou > 0
     val preview = if (bot.needsYou == 1) "1 needs you" else "${bot.needsYou} need you"
-    Row(
-        modifier = Modifier.fillMaxWidth().clip(shape)
-            .background(if (expanded) colors.secondaryContainer else Color.Transparent)
-            .then(if (expanded) Modifier.border(1.dp, colors.outline, shape) else Modifier),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        ListRow(
-            title = bot.name,
-            unread = unread,
-            work = if (bot.working) listOfNotNull("作業中", bot.activeWork?.takeIf(String::isNotBlank)).joinToString(" · ") else null,
-            onClick = open,
-            modifier = Modifier.weight(1f),
-            leading = { BotFace(bot.name, bot.avatar) },
-            subtitle = when {
-                pausedWithPendingItems -> "$preview · 停止中"
-                bot.needsYou > 0 -> preview
-                bot.paused -> "停止中"
-                else -> markdownPreview(bot.lastSaid) ?: bot.specialty
-            },
-            subtitleIcon = R.drawable.ic_pending.takeIf { bot.needsYou > 0 },
-            subtitleColor = if (bot.needsYou > 0) colors.tertiary else colors.onSurfaceVariant,
-            subtitleMaxLines = if (pausedWithPendingItems) Int.MAX_VALUE else 1,
-            caption = relativeTime(bot.lastActivityAt, compact = true),
-            showChevron = false,
-        )
-        IconButton(onClick = toggle) {
-            OrcaIcon(
-                if (expanded) R.drawable.ic_expanded else R.drawable.ic_chevron,
-                if (expanded) "${bot.name}のチャットをたたむ" else "${bot.name}のチャットを表示",
-            )
-        }
-    }
+    ListRow(
+        title = bot.name,
+        unread = unread,
+        work = if (bot.working) listOfNotNull("作業中", bot.activeWork?.takeIf(String::isNotBlank)).joinToString(" · ") else null,
+        onClick = open,
+        leading = { BotFace(bot.name, bot.avatar) },
+        subtitle = when {
+            pausedWithPendingItems -> "$preview · 停止中"
+            bot.needsYou > 0 -> preview
+            bot.paused -> "停止中"
+            else -> markdownPreview(bot.lastSaid) ?: bot.specialty
+        },
+        subtitleIcon = R.drawable.ic_pending.takeIf { bot.needsYou > 0 },
+        subtitleColor = if (bot.needsYou > 0) colors.tertiary else colors.onSurfaceVariant,
+        subtitleMaxLines = if (pausedWithPendingItems) Int.MAX_VALUE else 1,
+        caption = relativeTime(bot.lastActivityAt, compact = true),
+        showChevron = false,
+    )
 }
 
 /** [archive] adds a long-press menu on archivable chats; [restore] replaces the pin with a restore button. */
 @Composable
 internal fun ChatRow(
-    chat: Chat, bot: String, meta: ChatMetaStore, modifier: Modifier = Modifier, showPreview: Boolean = true,
-    archive: (() -> Unit)? = null, restore: (() -> Unit)? = null, open: () -> Unit,
+    chat: Chat, bot: String, meta: ChatMetaStore, archive: (() -> Unit)? = null, restore: (() -> Unit)? = null, open: () -> Unit,
 ) {
     var menu by remember { mutableStateOf(false) }
     val longPress = archive?.takeIf { chat.archivable() }
-    Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.weight(1f)) {
             ListRow(
                 title = chat.displayTitle,
@@ -109,8 +91,8 @@ internal fun ChatRow(
                 unread = meta.unread(bot, chat),
                 work = if (chat.working) "作業中" else null,
                 leading = { OrcaIcon(if (chat.home) R.drawable.ic_home else R.drawable.ic_chat) },
-                titleMaxLines = if (showPreview) 2 else 1,
-                subtitle = if (showPreview) markdownPreview(chat.lastSaid) ?: markdownPreview(chat.lastAsked) else null,
+                titleMaxLines = 2,
+                subtitle = markdownPreview(chat.lastSaid) ?: markdownPreview(chat.lastAsked),
                 caption = relativeTime(chat.lastActivityAt, compact = true),
                 showChevron = false,
             )

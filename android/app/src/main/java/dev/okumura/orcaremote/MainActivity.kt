@@ -368,7 +368,6 @@ private fun RemoteApp(
                     { nav.navigate(ChatsRoute(it)) },
                     { nav.navigate(SummaryRoute) },
                     { nav.navigate(TasksRoute) },
-                    openConversation,
                 ) { nav.navigate(GroupRoute(it.id, it.name)) { launchSingleTop = true } }
             }
         }
