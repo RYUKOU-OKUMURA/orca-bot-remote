@@ -176,7 +176,7 @@ private fun JumpButton(news: Boolean, jump: () -> Unit) {
 
 /** Something is running: one turn a second. */
 @Composable
-private fun WorkRing() {
+internal fun WorkRing() {
     val color = MaterialTheme.colorScheme.primary
     val turn by rememberInfiniteTransition().animateFloat(0f, 360f, infiniteRepeatable(tween(1_000, easing = LinearEasing)))
     Canvas(Modifier.size(16.dp)) {

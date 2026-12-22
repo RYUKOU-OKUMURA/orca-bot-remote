@@ -76,7 +76,9 @@ internal sealed interface HomeEntry {
 internal data class HomeSection(val folder: SidebarFolder?, val entries: List<HomeEntry>)
 
 /** [separateGroups] are listed under their own heading; with mixed folders every group is already in [sections]. */
-internal data class HomeLayout(val sections: List<HomeSection>, val separateGroups: List<GroupRef>)
+internal data class HomeLayout(val sections: List<HomeSection>, val separateGroups: List<GroupRef>) {
+    val bots get() = sections.flatMap { it.entries }.filterIsInstance<HomeEntry.BotEntry>().map { it.bot }
+}
 
 /**
  * With mixed folders, the desktop's own layout: folders in order, then everything outside them, each with bots and groups

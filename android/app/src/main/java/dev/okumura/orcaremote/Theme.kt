@@ -47,6 +47,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -96,6 +97,12 @@ internal val orcaAccentText: Color
         Color(0xFF8AB4F8) // skillToken for text since accentBlue falls below 4.5:1 on bgPanel and bgRaised.
     } else {
         MaterialTheme.colorScheme.primary // accentBlue
+    }
+
+/** The ground under what waits for the owner's answer. */
+internal val waitingTint: Color
+    @Composable get() = MaterialTheme.colorScheme.run {
+        tertiary.copy(alpha = if (isSystemInDarkTheme()) 0.12f else 0.1f).compositeOver(background)
     }
 
 private val OrcaShapes = Shapes(

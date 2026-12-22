@@ -1,5 +1,6 @@
 package dev.okumura.orcaremote
 
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -126,6 +127,12 @@ class RefreshRegressionTest {
         answer = ApiError.TIMEOUT
         model.load()
         assertTrue(model.askedAt in before..asked)
+        // The same again is still newer, and a screen has to notice.
+        val shown = derivedStateOf { model.askedAt }
+        assertTrue(shown.value in before..asked)
+        answer = null
+        model.load()
+        assertTrue(shown.value > asked)
     }
 
     @Test fun aConversationIsReadFasterFromTheMomentItWorks() = onMain {

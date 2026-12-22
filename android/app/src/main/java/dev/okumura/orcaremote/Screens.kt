@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -377,11 +378,13 @@ internal fun HomeScreen(
         }
     }
     val bots = liveScreenModel(api, ScreenUpdates.BOTS, "bots", readBots)
+    val items = liveScreenModel(api, ScreenUpdates.ITEMS, "home items") { api.items().items }
     val summary = liveScreenModel(api, ScreenUpdates.SUMMARY, "summary") { api.summary() }
     val openTaskCount = liveScreenModel(api, ScreenUpdates.TASKS, "home tasks") { api.tasks().tasks.count { !it.done } }
     val refresh = {
         SecretaryBoardWidgetProvider.requestRefresh(context)
         bots.refresh()
+        items.refresh()
         sidebar.refresh()
         summary.refresh()
         openTaskCount.refresh()
@@ -408,9 +411,9 @@ internal fun HomeScreen(
             return@Page
         }
         Column(modifier) {
-            if (botError != null) RefreshError(botError, settings)
+            (botError ?: items.error)?.let { RefreshError(it, settings) }
             PullToRefreshBox(
-                isRefreshing = bots.loading || summary.loading,
+                isRefreshing = bots.loading || items.loading || summary.loading,
                 onRefresh = refresh,
                 modifier = Modifier.fillMaxSize(),
             ) {
@@ -421,9 +424,12 @@ internal fun HomeScreen(
                             true
                         })
                     },
-                    contentPadding = OrcaRowListPadding,
+                    contentPadding = PaddingValues(start = 8.dp, end = 8.dp, bottom = 8.dp),
                 ) {
                     val botList = bots.data?.let(sheet.outbox::less)
+                    val layout = homeLayout(botList.orEmpty(), sidebar.data)
+                    val waiting = sheet.outbox.homeWaiting(items.data, items.askedAt, items.error != null, bots.data)
+                    item(key = "top") { HomeTop(waiting, layout.bots, meta::avatar, { sheet.open(it) }, openBot) }
                     if (botList?.isEmpty() == true) item { Text("Bot が見つかりません", Modifier.padding(OrcaInset)) }
                     fun botRow(bot: Bot, indent: Dp) = item(key = "bot/${bot.id}") {
                         Box(Modifier.padding(start = indent)) { BotRow(bot, meta.unread(bot)) { openBot(bot.name) } }
@@ -432,7 +438,6 @@ internal fun HomeScreen(
                         ListRow(title = group.name, onClick = { openGroup(group) }, modifier = Modifier.padding(start = indent),
                             leading = { OrcaIcon(R.drawable.ic_chat) })
                     }
-                    val layout = homeLayout(botList.orEmpty(), sidebar.data)
                     layout.sections.forEach { section ->
                         val folder = section.folder
                         val open = folder == null || folderOpen[folder.id] ?: !folder.folded
@@ -465,20 +470,6 @@ internal fun HomeScreen(
                             leading = { OrcaIcon(R.drawable.ic_summary) },
                             subtitle = if (summary.error != null) "まとめを読めませんでした" else summary.data?.let { result ->
                                 markdownPreview(result.summary?.content) ?: "まだありません"
-                            },
-                        )
-                    }
-                    item {
-                        val count = botList?.sumOf { it.needsYou }
-                        ListRow(
-                            title = if (count == null) "判断待ち" else "判断待ち ${count}件",
-                            onClick = { sheet.open() },
-                            leading = {
-                                OrcaIcon(
-                                    R.drawable.ic_pending,
-                                    tint = if ((count ?: 0) > 0) MaterialTheme.colorScheme.tertiary
-                                    else MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
                             },
                         )
                     }

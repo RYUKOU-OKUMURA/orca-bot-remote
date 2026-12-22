@@ -97,6 +97,7 @@ class GroupsTest {
             "f3" to listOf("bot:d"),
             null to listOf("group:g3"),
         ), entries(homeLayout(bots, sidebar)))
+        assertEquals(listOf("c", "main", "b", "a", "d"), homeLayout(bots, sidebar).bots.map { it.id })
         // Without it, the usual order: folders, then loose items.
         assertEquals(listOf("f1", "f2", "f3", null), homeLayout(bots, sidebar.copy(topLevel = null)).sections.map { it.folder?.id })
         // It never applies to the bot-only layout.
