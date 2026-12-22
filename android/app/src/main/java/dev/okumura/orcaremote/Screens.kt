@@ -10,15 +10,18 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.add
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
@@ -39,6 +42,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.ProvideTextStyle
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.ScaffoldDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.SnackbarDuration
@@ -52,6 +56,7 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -92,6 +97,9 @@ import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
 
+/** The height of what floats over the lower end of the screen, which a [Page] leaves free. */
+internal val LocalAfloat = compositionLocalOf { 0.dp }
+
 /** A narrow screen with large text has no room for both the face and the name. */
 internal fun roomForFace(widthDp: Int, fontScale: Float) = widthDp >= 360 || fontScale <= 1.15f
 
@@ -107,7 +115,11 @@ internal fun Page(
     face: (@Composable () -> Unit)? = null,
     content: @Composable (Modifier) -> Unit,
 ) {
+    val afloat = LocalAfloat.current
     Scaffold(
+        contentWindowInsets = ScaffoldDefaults.contentWindowInsets.let {
+            if (afloat == 0.dp) it else it.union(WindowInsets.ime).add(WindowInsets(bottom = afloat))
+        },
         containerColor = container,
         contentColor = MaterialTheme.colorScheme.onBackground,
         topBar = {
@@ -176,8 +188,8 @@ internal suspend fun Lifecycle.collectLiveUpdates(connection: Connection, update
     }
 }
 
-/** The item screen's heading follows the item's state; before it loads it is the approval card's. */
-internal fun itemStatusLabel(status: String?) = when (status) {
+/** The item screen's heading follows the item's state. */
+internal fun itemStatusLabel(status: String) = when (status) {
     "in_progress" -> "進行中"
     "waiting" -> "待機中"
     "planned" -> "予定"
@@ -185,12 +197,6 @@ internal fun itemStatusLabel(status: String?) = when (status) {
     "canceled" -> "中止"
     else -> "判断待ち"
 }
-
-internal fun canAnswerItem(status: String?, error: ApiError?) =
-    status == "needs_you" && when (error) {
-        null, ApiError.CONNECTION, ApiError.TIMEOUT, ApiError.ORCA, ApiError.RESPONSE -> true
-        else -> false
-    }
 
 @Composable
 internal fun <T> DataContent(
@@ -283,8 +289,8 @@ internal fun MainScreen(
     settings: () -> Unit,
     openBots: () -> Unit,
     openChats: () -> Unit,
+    sheet: AnswerSheetModel,
     openItem: (String, Long) -> Unit,
-    openItems: () -> Unit,
     fallBack: () -> Unit,
 ) {
     val chats = liveScreenModel(api, ScreenUpdates.CHATS, "main chats") { api.chats(MainBotName).also { meta.observeChats(MainBotName, it.chats) } }
@@ -324,7 +330,7 @@ internal fun MainScreen(
     // Per chat: the scroll position, the draft and the send target all belong to the chat shown.
     key(id) {
         ConversationScreen(
-            api, meta, MainBotName, id, MainBotName, destination, back = null, settings, openItem, openItems,
+            api, meta, MainBotName, id, MainBotName, destination, back = null, settings, sheet, openItem,
             onTitleClick = openChats,
             actions = actions,
             // The chat is gone (or the list is newer): pick again; with none left the empty state offers a new one.
@@ -349,12 +355,10 @@ internal fun HomeScreen(
     meta: ChatMetaStore,
     showSuccess: Boolean,
     successShown: () -> Unit,
-    refreshCounts: Boolean,
-    countsRefreshStarted: () -> Unit,
+    sheet: AnswerSheetModel,
     back: (() -> Unit)?,
     settings: () -> Unit,
     openBot: (String) -> Unit,
-    openItems: () -> Unit,
     openSummary: () -> Unit,
     openTasks: () -> Unit,
     openChat: (String, String, String) -> Unit,
@@ -366,13 +370,16 @@ internal fun HomeScreen(
     // Only folders the owner opened or closed here; the rest follow the desktop's folded state.
     var folderOpen by rememberSaveable { mutableStateOf(emptyMap<String, Boolean>()) }
     var groupsOpen by rememberSaveable { mutableStateOf(true) }
-    val bots = liveScreenModel(api, ScreenUpdates.BOTS, "bots") {
-        val publish = QuickMemoWidgetProvider.startCountRead(context, api.connection)
-        api.bots().bots.also { list ->
-            meta.observeBots(list)
-            publish(list.sumOf { it.needsYou })
+    val readBots = remember(api) {
+        sheet.outbox.counted {
+            val publish = QuickMemoWidgetProvider.startCountRead(context, api.connection)
+            api.bots().bots.also { list ->
+                meta.observeBots(list)
+                publish(list.sumOf { it.needsYou })
+            }
         }
     }
+    val bots = liveScreenModel(api, ScreenUpdates.BOTS, "bots", readBots)
     val summary = liveScreenModel(api, ScreenUpdates.SUMMARY, "summary") { api.summary() }
     val openTaskCount = liveScreenModel(api, ScreenUpdates.TASKS, "home tasks") { api.tasks().tasks.count { !it.done } }
     var expandedBot by rememberSaveable { mutableStateOf<String?>(null) }
@@ -391,12 +398,6 @@ internal fun HomeScreen(
     }
     val snackbar = remember { SnackbarHostState() }
     val archive = archiveWithUndo(meta, snackbar)
-    LaunchedEffect(refreshCounts) {
-        if (refreshCounts) {
-            bots.refresh(afterCurrent = true)
-            countsRefreshStarted()
-        }
-    }
     LaunchedEffect(showSuccess) {
         if (showSuccess) {
             snackbar.showSnackbar("接続できました。設定を保存しました")
@@ -434,7 +435,7 @@ internal fun HomeScreen(
                     },
                     contentPadding = OrcaRowListPadding,
                 ) {
-                    val botList = bots.data
+                    val botList = bots.data?.let(sheet.outbox::less)
                     if (botList?.isEmpty() == true) item { Text("Bot が見つかりません", Modifier.padding(OrcaInset)) }
                     fun botRows(bot: Bot, indent: Dp) {
                         val expanded = expandedBot == bot.name
@@ -523,7 +524,7 @@ internal fun HomeScreen(
                         val count = botList?.sumOf { it.needsYou }
                         ListRow(
                             title = if (count == null) "判断待ち" else "判断待ち ${count}件",
-                            onClick = openItems,
+                            onClick = { sheet.open() },
                             leading = {
                                 OrcaIcon(
                                     R.drawable.ic_pending,
@@ -723,8 +724,8 @@ internal fun ConversationScreen(
     destination: androidx.lifecycle.SavedStateHandle,
     back: (() -> Unit)?,
     settings: () -> Unit,
-    openItem: (String, Long) -> Unit = { _, _ -> },
-    openItems: () -> Unit = {},
+    sheet: AnswerSheetModel,
+    openItem: (String, Long) -> Unit,
     onTitleClick: (() -> Unit)? = null,
     actions: @Composable () -> Unit = {},
     historyNotFound: () -> Unit = {},
@@ -746,7 +747,8 @@ internal fun ConversationScreen(
         ConversationSnapshot(sender.loadHistory { api.messages(bot, chatId) }, requestedAt)
     }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    LaunchedEffect(model, lifecycle) { lifecycle.keepRead(snapshotFlow { model.data }, meta, bot, chatId) }
+    // A reply that comes in behind the sheet is not seen yet.
+    LaunchedEffect(model, lifecycle, sheet.open) { if (!sheet.open) lifecycle.keepRead(snapshotFlow { model.data }, meta, bot, chatId) }
     // Also after the history was shown once: the chat may have been deleted since.
     LaunchedEffect(model.error) { if (model.error == ApiError.NOT_FOUND) historyNotFound() }
     val messages = model.data?.messages
@@ -756,7 +758,8 @@ internal fun ConversationScreen(
     val retry = rememberRetry(model.error) { model.load(afterCurrent = true) }
     val ready = messages != null
     val today = rememberToday()
-    val strip = rememberStripModel(api, bot == MainBotName, ready)?.data
+    val board = rememberStripModel(api, bot == MainBotName, ready)
+    val strip = board?.data
     val groups = remember(strip, today) { strip?.stripGroups(today).orEmpty() }
     LaunchedEffect(strip) { strip?.let { meta.observeFaces(it.bots) } }
     LoadUnseenFaces(api, meta, listOf(bot))
@@ -893,7 +896,8 @@ internal fun ConversationScreen(
                 sendError = sender.error?.takeIf { reason == null || it == ApiError.UNAUTHORIZED },
                 loadError = error.takeIf { ready },
                 news = news,
-                waiting = groups[StripGroup.WAITING],
+                answered = sheet.outbox.shown.takeUnless { sheet.open },
+                waiting = groups[StripGroup.WAITING]?.without { sheet.outbox.hides(ItemRef(it.bot, it.number), null, board?.askedAt ?: 0) },
             )
             ConversationInput(
                 sender, catalog, ready, busy = options.switching, slot, retry.busy,
@@ -906,7 +910,8 @@ internal fun ConversationScreen(
                     }
                 },
                 covered,
-                openWaiting = { if (it.count == 1) openItem(it.first.bot, it.first.number) else openItems() },
+                answered = { OutboxLine(it, sheet, meta, settings, Modifier.docked()) },
+                openWaiting = { sheet.open(ItemRef(it.first.bot, it.first.number)) },
                 openAdd = {
                     focus.clearFocus()
                     chat.notice = null
@@ -987,63 +992,7 @@ internal fun conversationSendError(error: ApiError) = when (error) {
     else -> error.text
 }
 
-@Composable
-internal fun ItemsScreen(
-    api: OrcaApi,
-    back: () -> Unit,
-    settings: () -> Unit,
-    refreshItems: Boolean,
-    itemsRefreshStarted: () -> Unit,
-    answered: Boolean,
-    answerShown: () -> Unit,
-    openChat: (String, String, String) -> Unit,
-    openItem: (PendingItem) -> Unit,
-) {
-    val context = LocalContext.current.applicationContext
-    val model = liveScreenModel(api, ScreenUpdates.ITEMS) {
-        val publish = QuickMemoWidgetProvider.startCountRead(context, api.connection)
-        api.items().also { publish(it.items.count { item -> item.status == "needs_you" }) }
-    }
-    val snackbar = remember { SnackbarHostState() }
-    LaunchedEffect(refreshItems) {
-        if (refreshItems) {
-            model.refresh(afterCurrent = true)
-            itemsRefreshStarted()
-        }
-    }
-    LaunchedEffect(answered) {
-        if (answered) {
-            snackbar.showSnackbar("答えました")
-            answerShown()
-        }
-    }
-    Page("判断待ち", back, action = { RefreshAction(model) }, snackbar = snackbar) { modifier ->
-        DataContent(modifier, model, settings) { result ->
-            EntryList(empty = result.items.isEmpty(), emptyText = "判断待ちはありません") {
-                items(result.items, key = { "${it.bot}/${it.number}" }) { item ->
-                    Column {
-                        ListRow(
-                            title = item.title,
-                            titleMaxLines = 2,
-                            subtitle = item.bot,
-                            caption = relativeTime(item.lastActivityAt),
-                            leading = { OrcaIcon(R.drawable.ic_pending, tint = MaterialTheme.colorScheme.tertiary) },
-                            onClick = { openItem(item) },
-                        )
-                        item.chatId?.let { chatId ->
-                            OrcaTextButton(onClick = { openChat(item.bot, chatId, item.title) }) {
-                                Text("このチャットを開く")
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-private const val AnsweredQuestion = "questionId"
-
+/** An item to read about. One that waits for the owner is answered in the [answer] sheet. */
 @Composable
 internal fun ItemScreen(
     api: OrcaApi,
@@ -1052,177 +1001,22 @@ internal fun ItemScreen(
     back: () -> Unit,
     settings: () -> Unit,
     openChat: (String, String, String) -> Unit,
-    refreshAfterAnswer: () -> Unit,
-    isCurrent: Boolean,
-    answered: () -> Unit,
+    answer: () -> Unit,
 ) {
     val model = liveScreenModel(api, ScreenUpdates.ITEMS) { api.item(bot, number) }
-    val sender: SendModel<Unit> = viewModel {
-        val handle = createSavedStateHandle()
-        SendModel(handle, onFailure = {
-            if (it == ApiError.CONFLICT) {
-                // The next answer is bound to the question the refreshed card shows.
-                handle[AnsweredQuestion] = null
-                refreshAfterAnswer()
-                model.load(afterCurrent = true)
-            }
-        }) { api.answer(bot, number, it, handle.get<String>(AnsweredQuestion)) }
-    }
-    val result = sender.result
-    LaunchedEffect(result) {
-        if (result != null) refreshAfterAnswer()
-    }
-    LaunchedEffect(result, isCurrent) {
-        if (result != null && isCurrent) answered()
-    }
-    var choice by rememberSaveable { mutableStateOf<String?>(null) }
-    var choiceId by rememberSaveable { mutableStateOf<String?>(null) }
-    val shownQuestion = model.data?.question?.eventId
-    var reasonOpen by rememberSaveable { mutableStateOf(false) }
-    var explaining by remember { mutableStateOf(false) }
-    var explainError by remember { mutableStateOf<String?>(null) }
-    val scope = rememberCoroutineScope()
-    val canAnswer = canAnswerItem(model.data?.status, model.error)
-    val focus = LocalFocusManager.current
-    if (canAnswer) choice?.let { label ->
-        if (sender.deliveryUncertain) {
-            ResendDialog({ choice = null }) {
-                choice = null
-                sender.savedState[AnsweredQuestion] = choiceId
-                sender.submit(label, resendConfirmed = true)
-            }
-        } else {
-            AlertDialog(
-                onDismissRequest = { choice = null },
-                textContentColor = MaterialTheme.colorScheme.onSurface,
-                text = { Text("『${label}』と答えますか？", style = MaterialTheme.typography.bodyLarge) },
-                confirmButton = {
-                    OrcaTextButton(onClick = {
-                        choice = null
-                        sender.savedState[AnsweredQuestion] = choiceId
-                        sender.submit(label)
-                    }) { Text("はい") }
-                },
-                dismissButton = { OrcaTextButton(onClick = { choice = null }) { Text("キャンセル") } },
-            )
-        }
-    }
-    BackHandler(sender.sending) {}
-    Page(itemStatusLabel(model.data?.status), back = { if (!sender.sending) back() }, action = { RefreshAction(model) }) { modifier ->
-        DetailContent(modifier.imePadding()) {
-            val item = model.data
+    val item = model.data
+    Page(item?.let { itemStatusLabel(it.status) } ?: bot, back, action = { RefreshAction(model) }) { modifier ->
+        DetailContent(modifier) {
             val error = model.error
-            if (error != null) {
-                LoadError(model, error, settings, Modifier.align(Alignment.CenterHorizontally))
-            }
-            if (model.loading || (item == null && error == null)) {
-                LinearProgressIndicator(Modifier.fillMaxWidth())
-            }
+            if (error != null) LoadError(model, error, settings, Modifier.align(Alignment.CenterHorizontally))
+            if (model.loading || (item == null && error == null)) LinearProgressIndicator(Modifier.fillMaxWidth())
             if (item != null) {
                 Text(bot, color = MaterialTheme.colorScheme.tertiary, style = MaterialTheme.typography.labelLarge)
-                val question = item.question
-                if (question == null) {
-                    Text(item.title, style = MaterialTheme.typography.headlineSmall)
-                    item.result?.let { Text(it, style = MaterialTheme.typography.bodyLarge) }
-                } else {
-                    val enabled = canAnswer && !sender.sending && sender.result == null
-                    val choose = { text: String ->
-                        focus.clearFocus()
-                        choiceId = question.eventId
-                        choice = text
-                    }
-                    if (question.questions.isEmpty()) {
-                        // Older servers send only the full text; show it whole with the labels.
-                        MarkdownText(question.text)
-                        if (canAnswer) Column(verticalArrangement = Arrangement.spacedBy(OrcaChoiceGap)) {
-                            question.options.forEach { label ->
-                                OrcaOutlinedButton({ choose(label) }, Modifier.fillMaxWidth(), enabled) { ChoiceLabel(label) }
-                            }
-                        }
-                    }
-                    val several = question.questions.size > 1
-                    // Questions sit a section apart, so each prompt plainly owns the choices under it.
-                    if (question.questions.isNotEmpty()) Column(verticalArrangement = Arrangement.spacedBy(OrcaSection)) {
-                        question.questions.forEach { ask ->
-                            // A question and its choices read as one block.
-                            Column(verticalArrangement = Arrangement.spacedBy(OrcaChoiceGap)) {
-                                if (ask.prompt.isNotBlank()) {
-                                    Text(ask.prompt, Modifier.padding(bottom = 4.dp),
-                                        style = if (several) MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineSmall)
-                                }
-                                if (canAnswer) ask.options.forEachIndexed { index, option ->
-                                    val text = answerText(ask, option.label, several)
-                                    if (index == ask.recommended) {
-                                        OrcaButton({ choose(text) }, Modifier.fillMaxWidth(), enabled) { ChoiceLabel("${option.label}（おすすめ）") }
-                                    } else {
-                                        OrcaOutlinedButton({ choose(text) }, Modifier.fillMaxWidth(), enabled) { ChoiceLabel(option.label) }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    // The two ways to learn more share one line under the choices, the reason opening below it.
-                    Row(horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
-                        if (hasReasonContent(question)) {
-                            FoldHeader("理由", null, reasonOpen, Modifier.weight(1f), inset = 0.dp) { reasonOpen = !reasonOpen }
-                        }
-                        OrcaTextButton(
-                            onClick = {
-                                explaining = true
-                                explainError = null
-                                scope.launch {
-                                    val failure = try {
-                                        // A confidential bot's item is explained in its own chat, never the main bot's.
-                                        val own = bot in ConfidentialBots
-                                        val target = if (own) bot else MainBotName
-                                        val chatId = if (own) item.chatId else explainChat(api.chats(MainBotName).chats)?.id
-                                        if (chatId == null) {
-                                            "送り先のチャットがありません"
-                                        } else {
-                                            api.sendMessage(target, chatId, explainRequest(bot, number, item.title, question))
-                                            openChat(target, chatId, if (own) item.title else "Home Chat")
-                                            null
-                                        }
-                                    } catch (failure: ApiFailure) { failure.error.text }
-                                    explaining = false
-                                    explainError = failure
-                                }
-                            },
-                            enabled = !explaining && !sender.sending,
-                            flush = true,
-                        ) { Text("よく分からん") }
-                    }
-                    if (hasReasonContent(question) && reasonOpen) {
-                        question.reason?.let { MarkdownText(it) }
-                        // Details stay with their own question: the same label can recur in several.
-                        question.questions.filter { ask -> ask.options.any { it.detail != null } }.forEach { ask ->
-                            if (ask.prompt.isNotBlank()) Text(ask.prompt, style = MaterialTheme.typography.titleSmall)
-                            ask.options.filter { it.detail != null }.forEach { option ->
-                                Text("${option.label}：${option.detail}", style = MaterialTheme.typography.bodyMedium)
-                            }
-                        }
-                    }
-                    explainError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                }
-            }
-            if (canAnswer || sender.draft.isNotEmpty()) {
-                DraftField(sender, "自分の言葉で答える", Modifier.fillMaxWidth(), enabled = canAnswer)
-                // A typed answer is tied to the question on screen when it is first sent; a resend keeps that tie.
-                SendButton(sender, Modifier.fillMaxWidth(), enabled = canAnswer,
-                    beforeSubmit = { sender.savedState[AnsweredQuestion] = shownQuestion })
-            }
-            SendStatus(
-                sender, settings,
-                conflict = "この項目はもう答え済みか、状態が変わりました",
-                badRequest = "1〜8,000文字で入力してください（空白を含め、絵文字などはUTF-16コード単位で数えます）",
-            )
-            if (item != null) {
+                Text(item.title, style = MaterialTheme.typography.headlineSmall)
+                item.result?.let { Text(it, style = MaterialTheme.typography.bodyLarge) }
+                if (item.status == "needs_you") OrcaButton(answer, Modifier.fillMaxWidth()) { Text("答える") }
                 item.chatId?.let { chatId ->
-                    OrcaTextButton(
-                        onClick = { openChat(item.bot, chatId, item.title) },
-                        enabled = !sender.sending,
-                        flush = true,
-                    ) { Text("このチャットを開く") }
+                    OrcaTextButton(onClick = { openChat(item.bot, chatId, item.title) }, flush = true) { Text("このチャットを開く") }
                 }
             }
         }
@@ -1257,11 +1051,6 @@ internal fun SummaryScreen(
     }
 }
 
-private val OrcaChoiceGap = 8.dp
-
-@Composable
-private fun ChoiceLabel(text: String) = Text(text, textAlign = TextAlign.Center, style = MaterialTheme.typography.bodyLarge)
-
 @Composable
 internal fun DetailContent(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
     Column(
@@ -1277,7 +1066,6 @@ internal fun DraftField(
     label: String,
     modifier: Modifier,
     minLines: Int = 1,
-    enabled: Boolean = true,
 ) {
     OutlinedTextField(
         value = sender.draftField,
@@ -1285,7 +1073,7 @@ internal fun DraftField(
         label = { Text(label) },
         minLines = minLines,
         maxLines = 5,
-        readOnly = !enabled || sender.sending || sender.result != null,
+        readOnly = sender.sending || sender.result != null,
         modifier = modifier,
         textStyle = MaterialTheme.typography.bodyLarge,
         colors = draftColors(),
@@ -1302,7 +1090,7 @@ private fun draftColors() = OutlinedTextFieldDefaults.colors(
 @Composable
 internal fun SendButton(
     sender: SendModel<*>, modifier: Modifier = Modifier, enabled: Boolean = true, onClick: (() -> Unit)? = null,
-    label: String = "送信", beforeSubmit: () -> Unit = {},
+    label: String = "送信",
 ) {
     val focus = LocalFocusManager.current
     var resendText by remember { mutableStateOf<String?>(null) }
@@ -1316,10 +1104,7 @@ internal fun SendButton(
         onClick = {
             focus.clearFocus()
             if (onClick != null) onClick()
-            else if (sender.deliveryUncertain) resendText = sender.draft else {
-                beforeSubmit()
-                sender.submit(sender.draft)
-            }
+            else if (sender.deliveryUncertain) resendText = sender.draft else sender.submit(sender.draft)
         },
         enabled = enabled && !sender.sending && sender.result == null && sender.chat?.reading != true &&
             (sender.draft.isNotBlank() || !sender.chat?.attachments.isNullOrEmpty()),
@@ -1351,18 +1136,13 @@ internal fun ResendDialog(cancel: () -> Unit, confirm: () -> Unit) {
 internal fun SendStatus(
     sender: SendModel<*>,
     settings: () -> Unit,
-    conflict: String = ApiError.CONFLICT.text,
     badRequest: String = ApiError.BAD_REQUEST.text,
     unknown: String = ApiError.UNKNOWN_RESULT.text,
 ) {
     val error = sender.error
     if (error != null) {
         Text(
-            when (error) {
-                ApiError.CONFLICT -> conflict
-                ApiError.BAD_REQUEST -> badRequest
-                else -> error.text
-            },
+            if (error == ApiError.BAD_REQUEST) badRequest else error.text,
             modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
             color = MaterialTheme.colorScheme.error,
         )

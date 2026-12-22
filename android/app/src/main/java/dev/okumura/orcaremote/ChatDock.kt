@@ -86,17 +86,25 @@ internal data class SlotLine(val text: String, val action: SlotAction? = null)
 
 /** What stands above the message box. */
 internal sealed interface DockSlot {
+    /** Something for the owner to do, which comes before the commands offered for a typed "/". */
+    val pressing: Boolean
+
     data class Notice(val lines: List<SlotLine>) : DockSlot {
         constructor(text: String, action: SlotAction? = null) : this(listOf(SlotLine(text, action)))
 
-        /** Something for the owner to do, which comes before the commands offered for a typed "/". */
-        val pressing get() = lines.any { it.action != null }
+        override val pressing get() = lines.any { it.action != null }
     }
-    data class Waiting(val first: ActivityRow, val count: Int) : DockSlot
+    data class Answered(val entry: Outgoing) : DockSlot {
+        override val pressing get() = entry.pressing
+    }
+    data class Waiting(val first: ActivityRow, val count: Int) : DockSlot {
+        override val pressing get() = false
+    }
 }
 
 /**
- * What to say there: what went wrong, then news, then what waits for the owner's answer; null for none of them.
+ * What to say there: what stops the next message, then an answer that did not arrive or can be taken back, then what else went
+ * wrong, then news, then what waits for the owner's answer; null for none of them.
  * [uncertain]: what became of the last message or command is unknown, which stops the next one. It always shows, with the way
  * out of it; only over the keyboard it leaves that to the message's own [bubble], which cannot tell that the conversation is old.
  * [stopped]: a group shows what stops sending in a panel of its own, and these lines go with it.
@@ -110,6 +118,7 @@ internal fun dockSlot(
     sendError: ApiError? = null,
     loadError: ApiError? = null,
     news: String? = null,
+    answered: Outgoing? = null,
     waiting: StripGroupView? = null,
 ): DockSlot? {
     val wrongToken = sendError == ApiError.UNAUTHORIZED || loadError == ApiError.UNAUTHORIZED
@@ -130,11 +139,15 @@ internal fun dockSlot(
     }
     return when {
         lines.isNotEmpty() -> DockSlot.Notice(lines)
-        keyboard || stopped -> null
+        stopped -> null
+        // Over the keyboard too: the time to take it back runs out there as well.
+        answered?.pressing == true -> DockSlot.Answered(answered)
+        keyboard -> null
         wrongToken -> DockSlot.Notice(ApiError.UNAUTHORIZED.text, SlotAction.SETTINGS)
         sendError != null -> DockSlot.Notice(conversationSendError(sendError), SlotAction.CLOSE)
         loadError != null -> DockSlot.Notice(if (loadError == ApiError.NOT_FOUND) loadError.text else "更新できませんでした", SlotAction.RETRY)
         news != null -> DockSlot.Notice(news)
+        answered != null -> DockSlot.Answered(answered)
         else -> waiting?.rows?.firstOrNull()?.let { DockSlot.Waiting(it, waiting.count) }
     }
 }
@@ -163,8 +176,8 @@ internal fun <T : Any> SlidingLine(line: T?, content: @Composable (T) -> Unit) {
  */
 @Composable
 internal fun ChatDock(
-    slot: DockSlot?, busy: Boolean, act: (SlotAction) -> Unit, covered: MutableIntState, openWaiting: (DockSlot.Waiting) -> Unit = {},
-    panel: (@Composable () -> Unit)? = null, input: @Composable () -> Unit,
+    slot: DockSlot?, busy: Boolean, act: (SlotAction) -> Unit, covered: MutableIntState, answered: @Composable (Outgoing) -> Unit,
+    openWaiting: (DockSlot.Waiting) -> Unit = {}, panel: (@Composable () -> Unit)? = null, input: @Composable () -> Unit,
 ) {
     Layout(
         contents = listOf(
@@ -173,6 +186,7 @@ internal fun ChatDock(
                 else SlidingLine(slot) { shown ->
                     when (shown) {
                         is DockSlot.Notice -> SlotPanel { SlotLines(shown, busy, act) }
+                        is DockSlot.Answered -> answered(shown.entry)
                         is DockSlot.Waiting -> WaitingLine(shown) { openWaiting(shown) }
                     }
                 }

@@ -364,7 +364,9 @@ private fun Context.groupOperations() = getSharedPreferences("groupOperations", 
 /** One group's latest messages and a box that sends only to this group. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun GroupScreen(api: OrcaApi, meta: ChatMetaStore, groupId: String, name: String, back: () -> Unit, settings: () -> Unit) {
+internal fun GroupScreen(
+    api: OrcaApi, meta: ChatMetaStore, groupId: String, name: String, back: () -> Unit, settings: () -> Unit, sheet: AnswerSheetModel,
+) {
     val context = LocalContext.current.applicationContext
     val chat: GroupChat = viewModel(key = "group/$groupId") {
         val connection = api.connection.url.toString()
@@ -442,7 +444,10 @@ internal fun GroupScreen(api: OrcaApi, meta: ChatMetaStore, groupId: String, nam
             }
             val error = chat.sendError
             val stopped = operation != null && !chat.sending || chat.needsConfirm || data != null && data.target == null || error != null
-            val slot = dockSlot(WindowInsets.isImeVisible, notice = voiceNotice, stopped = stopped, loadError = loadError.takeIf { data != null })
+            val slot = dockSlot(
+                WindowInsets.isImeVisible, notice = voiceNotice, stopped = stopped, loadError = loadError.takeIf { data != null },
+                answered = sheet.outbox.shown.takeUnless { sheet.open },
+            )
             val act: (SlotAction) -> Unit = {
                 when (it) {
                     SlotAction.SETTINGS -> settings()
@@ -452,6 +457,7 @@ internal fun GroupScreen(api: OrcaApi, meta: ChatMetaStore, groupId: String, nam
             }
             ChatDock(
                 slot, retry.busy, act, covered,
+                answered = { OutboxLine(it, sheet, meta, settings, Modifier.docked()) },
                 panel = if (!stopped) null else {
                     {
                         SlotPanel {

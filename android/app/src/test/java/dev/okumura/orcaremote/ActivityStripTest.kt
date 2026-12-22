@@ -59,9 +59,18 @@ class ActivityStripTest {
     }
 
     @Test
+    fun answeredItemsLeaveTheRowsAndTheCount() {
+        val waiting = BoardSnapshot(activity = BoardActivity(waiting = ActivityGroup(12, listOf(row(1), row(2), row(3)))))
+            .stripGroups(today, zone).getValue(StripGroup.WAITING)
+        val left = waiting.without { it.number == 1L }
+        assertEquals(11, left.count)
+        assertEquals(listOf(2L, 3L), left.rows.map { it.number })
+        assertEquals(waiting, waiting.without { false })
+    }
+
+    @Test
     fun itemHeadingFollowsTheStatus() {
         assertEquals("判断待ち", itemStatusLabel("needs_you"))
-        assertEquals("判断待ち", itemStatusLabel(null))
         assertEquals("完了", itemStatusLabel("done"))
         assertEquals("進行中", itemStatusLabel("in_progress"))
         assertEquals("待機中", itemStatusLabel("waiting"))

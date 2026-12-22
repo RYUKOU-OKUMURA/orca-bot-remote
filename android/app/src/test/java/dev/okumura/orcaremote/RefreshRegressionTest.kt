@@ -191,16 +191,6 @@ class RefreshRegressionTest {
         assertEquals(4, refreshes)
     }
 
-    @Test fun transientItemFailureKeepsExistingAnswerControlsEnabled() {
-        assertTrue(canAnswerItem("needs_you", ApiError.TIMEOUT))
-        assertTrue(canAnswerItem("needs_you", ApiError.CONNECTION))
-        assertTrue(canAnswerItem("needs_you", ApiError.ORCA))
-        assertFalse(canAnswerItem("needs_you", ApiError.UNAUTHORIZED))
-        assertFalse(canAnswerItem("needs_you", ApiError.NOT_FOUND))
-        assertFalse(canAnswerItem(null, ApiError.TIMEOUT))
-        assertFalse(canAnswerItem("done", null))
-    }
-
     @Test fun lateWidgetCountCannotOverwriteNewerCountOrConnectionReset() {
         val updates = WidgetPendingUpdates()
         val older = updates.start()
