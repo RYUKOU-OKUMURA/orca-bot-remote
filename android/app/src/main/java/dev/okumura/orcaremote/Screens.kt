@@ -675,7 +675,7 @@ internal fun ConversationScreen(
         }
     }
     val chat = requireNotNull(sender.chat)
-    ApplySharedDraft(destination, sender)
+    ApplySharedDraft(destination, sender, chatId)
     val model = liveScreenModel(api, ScreenUpdates.BOTS, "messages/$chatId") {
         val requestedAt = System.currentTimeMillis()
         ConversationSnapshot(sender.loadHistory { api.messages(bot, chatId) }, requestedAt)

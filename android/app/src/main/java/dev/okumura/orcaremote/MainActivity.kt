@@ -49,6 +49,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
 import androidx.navigation.NavDestination.Companion.hasRoute
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
@@ -257,20 +258,22 @@ private fun RemoteApp(
     val scope = rememberCoroutineScope()
     // Right after a cold start the main screen may not have chosen its chat yet: ask the server which one it will pick.
     suspend fun chatAction(bot: String, chatId: String): ChatOpenAction {
-        val main = runCatching { nav.getBackStackEntry<MainRoute>() }.getOrNull()
-        val saved = main?.savedStateHandle?.get<String>(MainChatKey)
-        val mainChatId = if (main != null && bot == MainBotName && api != null) {
-            resolveMainChatId(saved) { api.chats(MainBotName).chats }
-        } else saved
-        return chatOpenAction(bot, chatId, mainChatId, main != null)
+        fun main() = runCatching { nav.getBackStackEntry<MainRoute>() }.getOrNull()
+        fun chosen() = main()?.savedStateHandle?.get<String>(MainChatKey)
+        val mainChatId = if (main() != null && bot == MainBotName && api != null) {
+            resolveMainChatId(::chosen) { api.chats(MainBotName).chats }
+        } else chosen()
+        return chatOpenAction(bot, chatId, mainChatId, main() != null)
+    }
+    // Returns once the chat is in front.
+    suspend fun showConversation(bot: String, chatId: String, title: String) {
+        when (chatAction(bot, chatId)) {
+            ChatOpenAction.POP_TO_MAIN -> nav.popBackStack<MainRoute>(inclusive = false)
+            ChatOpenAction.PUSH -> nav.navigate(ConversationRoute(bot, chatId, title)) { launchSingleTop = true }
+        }
     }
     val openConversation = { bot: String, chatId: String, title: String ->
-        scope.launch {
-            when (chatAction(bot, chatId)) {
-                ChatOpenAction.POP_TO_MAIN -> nav.popBackStack<MainRoute>(inclusive = false)
-                ChatOpenAction.PUSH -> nav.navigate(ConversationRoute(bot, chatId, title)) { launchSingleTop = true }
-            }
-        }
+        scope.launch { showConversation(bot, chatId, title) }
         Unit
     }
 
@@ -384,11 +387,15 @@ private fun RemoteApp(
         }
         composable<ShareRoute> { entry ->
             if (api != null) ShareScreen(api, meta, back, openSettings) { bot, chat ->
+                // On its way out the screen still takes a second tap.
+                if (nav.currentBackStackEntry != entry) return@ShareScreen
                 val draft = entry.savedStateHandle.get<String>(SharedDraftKey)
                 nav.navigate(ChatsRoute(bot, entry.id)) { popUpTo<ShareRoute> { inclusive = true } }
-                if (chat == null) nav.navigate(NewChatRoute(bot, entry.id))
-                else openConversation(bot, chat.id, chat.displayTitle)
-                nav.currentBackStackEntry?.savedStateHandle?.set(SharedDraftKey, draft)
+                // At once, unless the server has to be asked first.
+                scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                    if (chat == null) nav.navigate(NewChatRoute(bot, entry.id)) else showConversation(bot, chat.id, chat.displayTitle)
+                    nav.currentBackStackEntry?.savedStateHandle?.set(SharedDraftKey + chat?.id.orEmpty(), draft)
+                }
             }
         }
         composable<ChatsRoute> { entry ->
