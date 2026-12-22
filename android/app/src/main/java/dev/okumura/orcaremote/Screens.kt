@@ -1353,11 +1353,10 @@ internal fun SendStatus(
     conflict: String = ApiError.CONFLICT.text,
     badRequest: String = ApiError.BAD_REQUEST.text,
     unknown: String = ApiError.UNKNOWN_RESULT.text,
-    showError: Boolean = true,
 ) {
     val error = sender.error
     if (error != null) {
-        if (showError) Text(
+        Text(
             when (error) {
                 ApiError.CONFLICT -> conflict
                 ApiError.BAD_REQUEST -> badRequest
