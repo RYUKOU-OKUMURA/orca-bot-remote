@@ -41,6 +41,8 @@ internal data class Outgoing(
     val sentAt: Long = Long.MAX_VALUE, val doneAt: Long = Long.MAX_VALUE, val error: ApiError? = null,
     /** News for the owner that needs nothing from them. */
     val notice: String? = null,
+    /** An earlier try may have arrived, so this one never counts as FAILED. */
+    val unsure: Boolean = false,
 ) {
     /** The owner has something to do about it, or can. */
     val pressing get() = state == OutState.FAILED || state == OutState.UNKNOWN || state == OutState.HELD
@@ -167,7 +169,7 @@ internal class Outbox(
     }
 
     private fun add(answer: Answer, undoTime: Long): Outgoing {
-        val entry = Outgoing(++lastId, answer, OutState.HELD, now(), undoTime)
+        val entry = Outgoing(++lastId, answer, OutState.HELD, now(), undoTime, unsure = unknown(answer.item))
         entries = entries.filterNot { it.answer.item == answer.item && it.state != OutState.DONE } + entry
         return entry
     }
@@ -178,6 +180,7 @@ internal class Outbox(
 
     private fun send(id: Long) {
         val answer = entries.firstOrNull { it.id == id }?.answer ?: return
+        fun failed(error: ApiError) = change(id) { it.copy(state = if (it.unsure) OutState.UNKNOWN else OutState.FAILED, error = error) }
         change(id) { it.copy(state = OutState.SENDING, sentAt = now(), error = null) }
         scope.launch {
             val error = try {
@@ -195,10 +198,10 @@ internal class Outbox(
                 // The server turns down an answer to a question that is over, whoever answered it, and to one it does not know.
                 ApiError.CONFLICT, ApiError.NOT_FOUND -> when (waiting(answer)) {
                     "" -> settle(id, OutState.SENDING) { it.copy(state = OutState.DONE, notice = "もう判断待ちではありません") }
-                    null, answer.questionId -> change(id) { it.copy(state = OutState.FAILED, error = error) }
+                    null, answer.questionId -> failed(error)
                     else -> settle(id, OutState.SENDING) { it.copy(state = OutState.CHANGED, notice = "質問が変わりました") }
                 }
-                else -> change(id) { it.copy(state = OutState.FAILED, error = error) }
+                else -> failed(error)
             }
         }
     }

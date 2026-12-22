@@ -883,8 +883,10 @@ internal fun OutboxLine(entry: Outgoing, sheet: AnswerSheetModel, meta: ChatMeta
                 when {
                     held -> entry.answer.said
                     entry.notice != null -> entry.notice
+                    // Says what its button is for; what became of the answer shows once the token is right.
+                    wrongToken -> ApiError.UNAUTHORIZED.text
                     entry.state == OutState.UNKNOWN -> "送れたか確認できません"
-                    wrongToken || entry.error == ApiError.WRITE_UNAVAILABLE -> entry.error!!.text
+                    entry.error == ApiError.WRITE_UNAVAILABLE -> ApiError.WRITE_UNAVAILABLE.text
                     else -> "送れませんでした"
                 },
                 color = MaterialTheme.colorScheme.onSurface,

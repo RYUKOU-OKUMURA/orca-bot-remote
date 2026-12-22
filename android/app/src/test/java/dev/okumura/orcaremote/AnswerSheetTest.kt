@@ -331,6 +331,33 @@ class AnswerSheetTest {
     }
 
     @Test
+    fun answerOfUnknownFateIsStillConfirmedAfterASecondTryThatFailed() = runTest(dispatcher) {
+        three()
+        refused = ApiError.UNKNOWN_RESULT
+        val sheet = sheet().opened(a)
+        sheet.answer(AnswerPage(a), "はい", 5_000)
+        sheet.slide()
+        pass(5_000)
+        sheet.retry(requireNotNull(sheet.outbox.shown))
+        refused = ApiError.CONNECTION
+        sheet.confirm(send = true)
+        assertEquals(2, posted.size)
+        // From the line above the message box, and from its own page.
+        sheet.retry(requireNotNull(sheet.outbox.shown))
+        assertEquals("はい", sheet.confirming?.text)
+        sheet.confirm(send = false)
+        sheet.moved(AnswerPage(a))
+        sheet.answer(AnswerPage(a), "直す", 5_000)
+        assertEquals("直す", sheet.confirming?.text)
+        sheet.confirm(send = false)
+        assertEquals(2, posted.size)
+        // The first one had arrived.
+        close(a)
+        sheet.outbox.verify()
+        assertNull(sheet.outbox.shown)
+    }
+
+    @Test
     fun changedQuestionShowsAnewWithTheOwnersWordsButNotTheirChoices() = runTest(dispatcher) {
         three()
         val sheet = sheet().opened(b)

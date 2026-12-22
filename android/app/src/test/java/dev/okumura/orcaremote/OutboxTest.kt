@@ -225,6 +225,31 @@ class OutboxTest {
     }
 
     @Test
+    fun secondTryThatFailsLeavesTheFirstAsUnknownAsItWas() = runTest {
+        val outbox = outbox()
+        refused = ApiError.UNKNOWN_RESULT
+        item = waiting("q1")
+        outbox.hold(answer("はい"), 0)
+        pass(0)
+        for (failure in listOf(ApiError.CONNECTION, ApiError.CONFLICT, ApiError.UNAUTHORIZED)) {
+            refused = failure
+            outbox.resend(requireNotNull(outbox.shown).answer)
+            assertEquals(OutState.UNKNOWN, outbox.shown?.state)
+            assertEquals(failure, outbox.shown?.error)
+        }
+        // The first one had arrived.
+        item = closed
+        outbox.verify()
+        assertNull(outbox.shown)
+        assertEquals(4, posted.size)
+        // What the item asks next has nothing to do with it.
+        refused = ApiError.CONNECTION
+        outbox.hold(answer("あとで", question = "q2"), 0)
+        pass(0)
+        assertEquals(OutState.FAILED, outbox.shown?.state)
+    }
+
+    @Test
     fun answerOfUnknownFateHasArrivedWhenTheItemAsksSomethingElse() = runTest {
         val outbox = outbox()
         refused = ApiError.UNKNOWN_RESULT
