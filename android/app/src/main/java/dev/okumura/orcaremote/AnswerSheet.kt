@@ -321,8 +321,8 @@ internal class AnswerSheetModel(
         }
         works = works.filter { it.item in items || it.item == place?.item }
         val here = place?.item
-        if (first && here != null && here !in items && cards[here]?.detail == null) {
-            if (linked == here) return leaveFor(SheetExit.Item(here))
+        // What an older list of the app led to. Whether a linked item waits, only the item itself tells.
+        if (first && here != null && here != linked && here !in items && cards[here]?.detail == null) {
             order = order - here
             place = null
         }
@@ -510,6 +510,7 @@ internal class AnswerSheetModel(
     fun moved(page: AnswerPage) {
         if (target != null || page == place) return
         place = page
+        linked = null
         notice = null
         save()
         readAhead()

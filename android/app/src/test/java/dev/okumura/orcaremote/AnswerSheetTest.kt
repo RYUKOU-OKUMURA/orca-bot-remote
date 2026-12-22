@@ -608,7 +608,7 @@ class AnswerSheetTest {
     }
 
     @Test
-    fun linkToAnItemThatDoesNotWaitGivesWayToItsScreenWhicheverReadTellsFirst() = runTest(dispatcher) {
+    fun linkToAnItemThatDoesNotWaitGivesWayToItsScreenOnceTheItemTells() = runTest(dispatcher) {
         val done = ItemRef("調査", 21)
         for (first in listOf("list", "item", "missing")) {
             three()
@@ -618,18 +618,55 @@ class AnswerSheetTest {
             val sheet = sheet()
             sheet.open(done, link = true)
             backgroundScope.launch { sheet.load() }
+            if (first == "list") {
+                // The list may be older than the item: that it is missing there tells nothing yet.
+                listGate.complete(Unit)
+                assertEquals(AnswerPage(done), sheet.place)
+            }
             assertTrue(sheet.open)
             assertNull(sheet.exit)
-            (if (first == "list") listGate else itemGate).complete(Unit)
-            runCurrent()
+            itemGate.complete(Unit)
             assertEquals(SheetExit.Item(done), sheet.exit)
             assertFalse(sheet.open)
             sheet.exited()
             listGate.complete(Unit)
-            itemGate.complete(Unit)
-            runCurrent()
             assertNull(sheet.exit)
         }
+    }
+
+    @Test
+    fun linkedItemThatCannotBeReadStaysToBeReadAgain() = runTest(dispatcher) {
+        val linked = ItemRef("調査", 21)
+        three()
+        close(linked)
+        itemGate = CompletableDeferred()
+        val sheet = sheet()
+        sheet.open(linked, link = true)
+        sheet.load()
+        failing = ApiError.TIMEOUT
+        itemGate.complete(Unit)
+        assertEquals(AnswerPage(linked), sheet.place)
+        assertEquals(ApiError.TIMEOUT, sheet.card(linked)?.error)
+        assertNull(sheet.exit)
+        failing = null
+        sheet.load()
+        assertEquals(SheetExit.Item(linked), sheet.exit)
+    }
+
+    @Test
+    fun linkedItemTheOwnerHasLeftDoesNotTakeThemAway() = runTest(dispatcher) {
+        val done = ItemRef("調査", 21)
+        three()
+        close(done)
+        itemGate = CompletableDeferred()
+        val sheet = sheet()
+        sheet.open(done, link = true)
+        sheet.load()
+        sheet.moved(AnswerPage(a))
+        itemGate.complete(Unit)
+        assertNull(sheet.exit)
+        assertEquals(AnswerPage(a), sheet.place)
+        assertEquals(listOf(a, b, c), sheet.items)
     }
 
     @Test
