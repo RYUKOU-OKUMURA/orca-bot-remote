@@ -20,11 +20,7 @@ internal const val SharedDraftKey = "sharedDraft"
 internal fun ApplySharedDraft(destination: SavedStateHandle, sender: SendModel<String>, chatId: String = "") {
     val resolver = LocalContext.current.contentResolver
     LaunchedEffect(destination, sender) {
-        applySharedDrafts(destination, sender, chatId) { uris ->
-            // While a read that was cut off is still ending (the phone turned, another chat shown), `add` would do nothing.
-            snapshotFlow { sender.chat?.reading }.first { it != true }
-            sender.chat?.add(resolver, uris.map(Uri::parse))
-        }
+        applySharedDrafts(destination, sender, chatId) { sender.chat?.add(resolver, it.map(Uri::parse)) }
     }
 }
 
@@ -33,6 +29,8 @@ internal suspend fun applySharedDrafts(
     destination: SavedStateHandle, sender: SendModel<String>, chatId: String, attach: suspend (List<String>) -> Unit,
 ) = destination.getStateFlow<String?>(SharedDraftKey + chatId, null).filterNotNull().collect { encoded ->
     val shared = apiJson.decodeFromString<SharedDraft>(encoded)
+    // A message that was sent empties the box, and `add` does nothing while a read that was cut off is still ending.
+    snapshotFlow { sender.sending || sender.chat?.reading == true }.first { !it }
     attach(shared.uris)
     if (shared.text.isNotBlank()) sender.draft = listOf(sender.draft, shared.text).filter(String::isNotBlank).joinToString("\n")
     if (shared.textTruncated) sender.chat?.let { chat ->

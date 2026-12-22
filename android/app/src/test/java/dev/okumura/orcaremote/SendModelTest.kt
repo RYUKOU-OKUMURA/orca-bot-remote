@@ -1,5 +1,6 @@
 package dev.okumura.orcaremote
 
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.lifecycle.SavedStateHandle
@@ -11,6 +12,8 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Before
@@ -192,6 +195,24 @@ class SendModelTest {
         response.complete(Unit)
         read.join()
         assertEquals(listOf(PendingMessage("次の送信", emptyList())), sender.sentMessages)
+    }
+
+    @Test
+    fun whatIsSharedWhileSendingIsNotClearedWithTheSentMessage() = runTest(main) {
+        val through = CompletableDeferred<Unit>()
+        val sender = SendModel(state, chat) { through.await(); "ok" }
+        val screen = SavedStateHandle(mapOf(SharedDraftKey to apiJson.encodeToString(SharedDraft("共有した文章", listOf("content://a")))))
+        val files = mutableListOf<String>()
+        sender.submit(sender.draft)
+        backgroundScope.launch { applySharedDrafts(screen, sender, "") { files += it } }
+        runCurrent()
+        assertEquals("the message is still being sent", emptyList<String>(), files)
+        through.complete(Unit)
+        runCurrent()
+        Snapshot.sendApplyNotifications()
+        runCurrent()
+        assertEquals("共有した文章", sender.draft)
+        assertEquals(listOf("content://a"), files)
     }
 
     @Test
