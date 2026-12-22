@@ -11,6 +11,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.SavedStateHandle
 import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
 
 /** For a chat that is there already, followed by its ID: the main screen shows one chat after another. */
 internal const val SharedDraftKey = "sharedDraft"
@@ -19,7 +20,11 @@ internal const val SharedDraftKey = "sharedDraft"
 internal fun ApplySharedDraft(destination: SavedStateHandle, sender: SendModel<String>, chatId: String = "") {
     val resolver = LocalContext.current.contentResolver
     LaunchedEffect(destination, sender) {
-        applySharedDrafts(destination, sender, chatId) { sender.chat?.add(resolver, it.map(Uri::parse)) }
+        applySharedDrafts(destination, sender, chatId) { uris ->
+            // While a read that was cut off is still ending (the phone turned, another chat shown), `add` would do nothing.
+            snapshotFlow { sender.chat?.reading }.first { it != true }
+            sender.chat?.add(resolver, uris.map(Uri::parse))
+        }
     }
 }
 
