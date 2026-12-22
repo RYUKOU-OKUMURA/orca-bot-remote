@@ -773,7 +773,7 @@ private fun QuestionBody(sheet: AnswerSheetModel, page: AnswerPage, card: Card, 
         }
     }
     if (question == null) return Spacer(Modifier.height(OrcaInset))
-    val reason = hasReasonContent(question)
+    val reason = hasReasonContent(question, ask)
     var open by rememberSaveable { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val opened = remember { BringIntoViewRequester() }

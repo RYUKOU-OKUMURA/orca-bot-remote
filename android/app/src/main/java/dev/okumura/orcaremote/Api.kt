@@ -230,8 +230,9 @@ internal fun answerText(question: AskQuestion, label: String, several: Boolean):
     return if (several && prompt.isNotEmpty()) "$prompt → $label" else label
 }
 
-internal fun hasReasonContent(question: Question) =
-    question.reason != null || question.questions.any { q -> q.options.any { it.detail != null } }
+/** Whether there is a reason to show with [ask], the one of the questions that is in front. */
+internal fun hasReasonContent(question: Question, ask: AskQuestion?) =
+    question.reason != null || ask?.options.orEmpty().any { it.detail != null }
 
 /** Same pick as the server's options chat: Home, else the first chat (the list is newest first). */
 internal fun explainChat(chats: List<Chat>): Chat? = chats.firstOrNull { it.home } ?: chats.firstOrNull()
