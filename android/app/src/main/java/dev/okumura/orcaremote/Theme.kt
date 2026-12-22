@@ -47,6 +47,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -57,16 +58,16 @@ private val DarkColors = darkColorScheme(
     background = Color(0xFF0A0A0A), // bgBase
     surface = Color(0xFF171717), // bgPanel
     surfaceContainerLow = Color(0xFF1F1F1F), // composerSurface
-    surfaceContainer = Color(0xFF262626), // bgRaised for the sidebar-style lists
+    surfaceContainer = Color(0xFF262626), // bgRaised for strips, panels and bubbles
     surfaceContainerHigh = Color(0xFF262626), // bgRaised
-    secondaryContainer = Color(0xFF404040), // Lighten bgRaised to distinguish expanded rows.
+    secondaryContainer = Color(0xFF404040), // Lighten bgRaised for what stands out from it, like a chosen answer.
     onSecondaryContainer = Color(0xFFFAFAFA), // textPrimary
     onBackground = Color(0xFFFAFAFA), // textPrimary
     onSurface = Color(0xFFFAFAFA), // textPrimary
     onSurfaceVariant = Color(0xFFACACAC), // textSecondary
     primary = Color(0xFF3276F2), // accentBlue
     onPrimary = Color(0xFF0A0A0A), // bgBase gives 4.72:1 on accentBlue (onAccent gives 4.19:1).
-    tertiary = Color(0xFFFB923C), // Lighten agentQuestion to reach 4.5:1 on expanded rows.
+    tertiary = Color(0xFFFB923C), // Lighten agentQuestion to reach 4.5:1 on secondaryContainer.
     outline = Color(0xFF737373), // inputBorder
     outlineVariant = Color(0x12FFFFFF), // borderSubtle, 7% alpha rounded to a byte
     error = Color(0xFFFF6568), // statusRed
@@ -76,19 +77,19 @@ private val LightColors = lightColorScheme(
     background = Color(0xFFFFFFFF), // bgBase
     surface = Color(0xFFFAFAFA), // bgPanel
     surfaceContainerLow = Color(0xFFFFFFFF), // composerSurface
-    surfaceContainer = Color(0xFFF5F5F5), // bgRaised for the sidebar-style lists
+    surfaceContainer = Color(0xFFF5F5F5), // bgRaised for strips, panels and bubbles
     surfaceContainerHigh = Color(0xFFF5F5F5), // bgRaised
-    secondaryContainer = Color(0xFFE5E5E5), // borderSubtle as a fill to distinguish expanded rows
+    secondaryContainer = Color(0xFFE5E5E5), // borderSubtle as a fill for what stands out from bgRaised, like a chosen answer
     onSecondaryContainer = Color(0xFF0A0A0A), // textPrimary
     onBackground = Color(0xFF0A0A0A), // textPrimary
     onSurface = Color(0xFF0A0A0A), // textPrimary
-    onSurfaceVariant = Color(0xFF636363), // Darken textSecondary to reach 4.5:1 on expanded rows.
+    onSurfaceVariant = Color(0xFF636363), // Darken textSecondary to reach 4.5:1 on secondaryContainer.
     primary = Color(0xFF225BE3), // accentBlue
     onPrimary = Color(0xFFFFFFFF), // onAccent
-    tertiary = Color(0xFFB9380A), // Darken agentQuestion to reach 4.5:1 on expanded rows.
+    tertiary = Color(0xFFB9380A), // Darken agentQuestion to reach 4.5:1 on secondaryContainer.
     outline = Color(0xFF737373), // inputBorder
     outlineVariant = Color(0xFFE5E5E5), // borderSubtle
-    error = Color(0xFFD90014), // Darken statusRed to reach 4.5:1 on list surfaces.
+    error = Color(0xFFD90014), // Darken statusRed to reach 4.5:1 on surfaceContainer.
 )
 
 internal val orcaAccentText: Color
@@ -96,6 +97,12 @@ internal val orcaAccentText: Color
         Color(0xFF8AB4F8) // skillToken for text since accentBlue falls below 4.5:1 on bgPanel and bgRaised.
     } else {
         MaterialTheme.colorScheme.primary // accentBlue
+    }
+
+/** The ground under what waits for the owner's answer. */
+internal val waitingTint: Color
+    @Composable get() = MaterialTheme.colorScheme.run {
+        tertiary.copy(alpha = if (isSystemInDarkTheme()) 0.12f else 0.1f).compositeOver(background)
     }
 
 private val OrcaShapes = Shapes(

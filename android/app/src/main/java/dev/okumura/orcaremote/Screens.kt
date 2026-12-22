@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -68,7 +69,6 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalConfiguration
@@ -84,7 +84,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -110,7 +109,6 @@ internal fun Page(
     back: (() -> Unit)? = null,
     action: @Composable () -> Unit = {},
     snackbar: SnackbarHostState? = null,
-    container: Color = MaterialTheme.colorScheme.background,
     onTitleClick: (() -> Unit)? = null,
     face: (@Composable () -> Unit)? = null,
     content: @Composable (Modifier) -> Unit,
@@ -120,13 +118,13 @@ internal fun Page(
         contentWindowInsets = ScaffoldDefaults.contentWindowInsets.let {
             if (afloat == 0.dp) it else it.union(WindowInsets.ime).add(WindowInsets(bottom = afloat))
         },
-        containerColor = container,
+        containerColor = MaterialTheme.colorScheme.background,
         contentColor = MaterialTheme.colorScheme.onBackground,
         topBar = {
             Column {
                 TopAppBar(
                     expandedHeight = 56.dp,
-                    colors = TopAppBarDefaults.topAppBarColors(containerColor = container),
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
                     title = {
                         Row(
                             if (onTitleClick == null) Modifier else Modifier.clip(MaterialTheme.shapes.small)
@@ -361,7 +359,6 @@ internal fun HomeScreen(
     openBot: (String) -> Unit,
     openSummary: () -> Unit,
     openTasks: () -> Unit,
-    openChat: (String, String, String) -> Unit,
     openGroup: (GroupRef) -> Unit,
 ) {
     val context = LocalContext.current.applicationContext
@@ -380,24 +377,20 @@ internal fun HomeScreen(
         }
     }
     val bots = liveScreenModel(api, ScreenUpdates.BOTS, "bots", readBots)
+    val items = liveScreenModel(api, ScreenUpdates.ITEMS, "home items") { api.items().items }
     val summary = liveScreenModel(api, ScreenUpdates.SUMMARY, "summary") { api.summary() }
     val openTaskCount = liveScreenModel(api, ScreenUpdates.TASKS, "home tasks") { api.tasks().tasks.count { !it.done } }
-    var expandedBot by rememberSaveable { mutableStateOf<String?>(null) }
-    var inlineHistory by rememberSaveable(expandedBot) { mutableStateOf(false) }
-    val inlineChats = expandedBot?.let { bot ->
-        liveScreenModel(api, ScreenUpdates.CHATS, "inline chats: $bot") { api.chats(bot).also { meta.observeChats(bot, it.chats) } }
-    }
     val refresh = {
         SecretaryBoardWidgetProvider.requestRefresh(context)
         bots.refresh()
+        items.refresh()
         sidebar.refresh()
         summary.refresh()
         openTaskCount.refresh()
-        inlineChats?.refresh()
-        Unit
     }
+    val rows = rememberLazyListState()
+    RememberReplies(meta, rows, covered = { sheet.open }) { bots.data?.bots.orEmpty() }
     val snackbar = remember { SnackbarHostState() }
-    val archive = archiveWithUndo(meta, snackbar)
     LaunchedEffect(showSuccess) {
         if (showSuccess) {
             snackbar.showSnackbar("接続できました。設定を保存しました")
@@ -409,7 +402,6 @@ internal fun HomeScreen(
         back,
         action = { IconButton(onClick = settings) { OrcaIcon(R.drawable.ic_settings, "設定") } },
         snackbar = snackbar,
-        container = MaterialTheme.colorScheme.surfaceContainer,
     ) { modifier ->
         val botError = bots.error
         if (botError != null && bots.data == null) {
@@ -420,9 +412,9 @@ internal fun HomeScreen(
             return@Page
         }
         Column(modifier) {
-            if (botError != null) RefreshError(botError, settings)
+            (botError ?: items.error)?.let { RefreshError(it, settings) }
             PullToRefreshBox(
-                isRefreshing = bots.loading || summary.loading,
+                isRefreshing = bots.loading || items.loading || summary.loading,
                 onRefresh = refresh,
                 modifier = Modifier.fillMaxSize(),
             ) {
@@ -433,114 +425,57 @@ internal fun HomeScreen(
                             true
                         })
                     },
-                    contentPadding = OrcaRowListPadding,
+                    state = rows,
+                    contentPadding = PaddingValues(start = 8.dp, end = 8.dp, bottom = 8.dp),
                 ) {
-                    val botList = bots.data?.let(sheet.outbox::less)
-                    if (botList?.isEmpty() == true) item { Text("Bot が見つかりません", Modifier.padding(OrcaInset)) }
-                    fun botRows(bot: Bot, indent: Dp) {
-                        val expanded = expandedBot == bot.name
-                        val chats = if (expanded) meta.split(bot.name, inlineChats?.data?.chats.orEmpty()) else null
-                        item(key = "bot/${bot.id}") {
-                            Box(Modifier.padding(start = indent)) {
-                                BotRow(
-                                    bot, unread = meta.unread(bot),
-                                    expanded = expanded,
-                                    open = { openBot(bot.name) },
-                                    toggle = { expandedBot = if (expanded) null else bot.name },
-                                )
-                            }
-                            if (expanded && inlineChats != null) {
-                                when {
-                                    inlineChats.error == ApiError.UNAUTHORIZED -> OrcaTextButton(
-                                        onClick = settings,
-                                        modifier = Modifier.padding(start = 48.dp),
-                                    ) { Text("設定を開く") }
-                                    inlineChats.error != null -> OrcaTextButton(
-                                        onClick = { openBot(bot.name) },
-                                        modifier = Modifier.padding(start = 48.dp),
-                                    ) { Text("チャット一覧を開く") }
-                                    inlineChats.data == null -> LinearProgressIndicator(
-                                        Modifier.fillMaxWidth().padding(horizontal = 48.dp, vertical = 8.dp),
-                                    )
-                                    chats != null && chats.open.isEmpty() && chats.history.isEmpty() -> Text(
-                                        "チャットはまだありません",
-                                        Modifier.padding(start = 56.dp, top = 8.dp, bottom = 8.dp),
-                                        style = MaterialTheme.typography.bodyMedium,
-                                    )
-                                }
-                            }
-                        }
-                        if (chats != null && inlineChats?.error == null) {
-                            chatGroups(chats, inlineHistory, { inlineHistory = !inlineHistory }, "chat/${bot.id}/",
-                                Modifier.padding(start = 40.dp)) { chat ->
-                                ChatRow(chat, bot.name, meta, Modifier.padding(start = 40.dp), showPreview = false,
-                                    archive = { archive(bot.name, listOf(chat), false) }) {
-                                    openChat(bot.name, chat.id, chat.displayTitle)
-                                }
-                            }
-                        }
-                    }
-                    fun groupRow(group: GroupRef, indent: Dp) = item(key = "group/${group.id}") {
-                        ListRow(title = group.name, onClick = { openGroup(group) }, modifier = Modifier.padding(start = indent),
-                            leading = { OrcaIcon(R.drawable.ic_chat) })
-                    }
+                    val botList = bots.data?.bots
                     val layout = homeLayout(botList.orEmpty(), sidebar.data)
-                    layout.sections.forEach { section ->
+                    val waiting = sheet.outbox.homeWaiting(items.data, items.askedAt, items.error != null, bots.data)
+                    item(key = "top") { HomeTop(waiting, layout.bots, meta::avatar, { sheet.open(it) }, openBot) }
+                    if (botList?.isEmpty() == true) item { Text("Bot が見つかりません", Modifier.padding(OrcaInset)) }
+                    fun groupRow(group: GroupRef) = item(key = "group/${group.id}") {
+                        HomeRow(group.name, R.drawable.ic_chat) { openGroup(group) }
+                    }
+                    layout.sections.forEachIndexed { index, section ->
                         val folder = section.folder
                         val open = folder == null || folderOpen[folder.id] ?: !folder.folded
                         if (folder != null) item(key = "folder/${folder.id}") {
-                            FoldHeader(folder.name, section.entries.size, open) { folderOpen = folderOpen + (folder.id to !open) }
+                            FoldHeader(folder.name, section.entries.size, open, Modifier.padding(top = 4.dp), bare = true) {
+                                folderOpen = folderOpen + (folder.id to !open)
+                            }
                         }
-                        // Folder members sit one step in, so loose items after the last folder do not read as its members.
-                        val indent = if (folder == null) 0.dp else 16.dp
+                        if (layout.lineBefore(index)) item(key = "line/$index") { HomeLine() }
                         if (open) section.entries.forEach { entry ->
                             when (entry) {
-                                is HomeEntry.BotEntry -> botRows(entry.bot, indent)
-                                is HomeEntry.GroupEntry -> groupRow(entry.group, indent)
+                                is HomeEntry.BotEntry -> item(key = botKey(entry.bot)) {
+                                    val bot = entry.bot
+                                    BotRow(bot, botMark(bot, waiting?.bots.orEmpty().contains(bot.name), meta.newReply(bot))) { openBot(bot.name) }
+                                }
+                                is HomeEntry.GroupEntry -> groupRow(entry.group)
                             }
                         }
                     }
                     if (botList != null && layout.separateGroups.isNotEmpty()) {
                         item(key = "groups") {
-                            FoldHeader("グループ", layout.separateGroups.size, groupsOpen) { groupsOpen = !groupsOpen }
+                            FoldHeader("グループ", layout.separateGroups.size, groupsOpen, Modifier.padding(top = 4.dp), bare = true) {
+                                groupsOpen = !groupsOpen
+                            }
                         }
-                        if (groupsOpen) layout.separateGroups.forEach { groupRow(it, 0.dp) }
+                        if (groupsOpen) layout.separateGroups.forEach { groupRow(it) }
                     }
                     item {
-                        HorizontalDivider(
-                            Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
-                            color = MaterialTheme.colorScheme.outlineVariant,
-                        )
-                        ListRow(
-                            title = summaryTitle(summary.data?.summary?.runAt),
-                            onClick = openSummary,
-                            leading = { OrcaIcon(R.drawable.ic_summary) },
-                            subtitle = if (summary.error != null) "まとめを読めませんでした" else summary.data?.let { result ->
+                        HomeLine()
+                        HomeRow(
+                            summaryTitle(summary.data?.summary?.runAt), R.drawable.ic_summary,
+                            if (summary.error != null) "まとめを読めませんでした" else summary.data?.let { result ->
                                 markdownPreview(result.summary?.content) ?: "まだありません"
                             },
-                        )
-                    }
-                    item {
-                        val count = botList?.sumOf { it.needsYou }
-                        ListRow(
-                            title = if (count == null) "判断待ち" else "判断待ち ${count}件",
-                            onClick = { sheet.open() },
-                            leading = {
-                                OrcaIcon(
-                                    R.drawable.ic_pending,
-                                    tint = if ((count ?: 0) > 0) MaterialTheme.colorScheme.tertiary
-                                    else MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            },
+                            openSummary,
                         )
                     }
                     item {
                         val count = openTaskCount.data
-                        ListRow(
-                            title = if (count == null || count == 0) "タスクリスト" else "タスクリスト ${count}件",
-                            onClick = openTasks,
-                            leading = { OrcaIcon(R.drawable.ic_task) },
-                        )
+                        HomeRow(if (count == null || count == 0) "タスクリスト" else "タスクリスト ${count}件", R.drawable.ic_task, open = openTasks)
                     }
                 }
             }
@@ -577,7 +512,7 @@ internal fun ChatsScreen(
     Page(bot, back, action = {
         CleanupMenu(bot, model.data?.chats, meta) { archive(bot, it, true) }
         RefreshAction(model)
-    }, snackbar = snackbar, container = MaterialTheme.colorScheme.surfaceContainer) { modifier ->
+    }, snackbar = snackbar) { modifier ->
         Column(modifier) {
             ListRow(
                 title = "新しく頼む",
@@ -605,14 +540,13 @@ internal fun ChatsScreen(
 
 /** PC tabs first; the other chats wait folded under 履歴. Phone-archived chats are left to the caller. */
 internal fun LazyListScope.chatGroups(
-    groups: ChatGroups, showHistory: Boolean, toggleHistory: () -> Unit, keyPrefix: String = "",
-    headerModifier: Modifier = Modifier, row: @Composable (Chat) -> Unit,
+    groups: ChatGroups, showHistory: Boolean, toggleHistory: () -> Unit, row: @Composable (Chat) -> Unit,
 ) {
-    items(groups.open, key = { keyPrefix + it.id }) { row(it) }
-    if (groups.history.isNotEmpty()) item(key = keyPrefix + "header:history") {
-        FoldHeader("履歴", groups.history.size, showHistory, headerModifier, toggle = toggleHistory)
+    items(groups.open, key = { it.id }) { row(it) }
+    if (groups.history.isNotEmpty()) item(key = "header:history") {
+        FoldHeader("履歴", groups.history.size, showHistory, toggle = toggleHistory)
     }
-    if (showHistory) items(groups.history, key = { keyPrefix + it.id }) { row(it) }
+    if (showHistory) items(groups.history, key = { it.id }) { row(it) }
 }
 
 /** Archives [chats] and offers to undo it from the snackbar. */
@@ -992,7 +926,7 @@ internal fun conversationSendError(error: ApiError) = when (error) {
     else -> error.text
 }
 
-/** An item to read about. One that waits for the owner is answered in the [answer] sheet. */
+/** An item to read about. One that waits for the owner is answered in the sheet: [answer] gets the ID of the question it asks here. */
 @Composable
 internal fun ItemScreen(
     api: OrcaApi,
@@ -1001,7 +935,7 @@ internal fun ItemScreen(
     back: () -> Unit,
     settings: () -> Unit,
     openChat: (String, String, String) -> Unit,
-    answer: () -> Unit,
+    answer: (String?) -> Unit,
 ) {
     val model = liveScreenModel(api, ScreenUpdates.ITEMS) { api.item(bot, number) }
     val item = model.data
@@ -1014,7 +948,11 @@ internal fun ItemScreen(
                 Text(bot, color = MaterialTheme.colorScheme.tertiary, style = MaterialTheme.typography.labelLarge)
                 Text(item.title, style = MaterialTheme.typography.headlineSmall)
                 item.result?.let { Text(it, style = MaterialTheme.typography.bodyLarge) }
-                if (item.status == "needs_you") OrcaButton(answer, Modifier.fillMaxWidth()) { Text("答える") }
+                if (item.status == "needs_you") OrcaButton({
+                    // The sheet leads back here if the item waits no more, which nothing else may tell this screen.
+                    model.refresh()
+                    answer(item.question?.eventId)
+                }, Modifier.fillMaxWidth()) { Text("答える") }
                 item.chatId?.let { chatId ->
                     OrcaTextButton(onClick = { openChat(item.bot, chatId, item.title) }, flush = true) { Text("このチャットを開く") }
                 }

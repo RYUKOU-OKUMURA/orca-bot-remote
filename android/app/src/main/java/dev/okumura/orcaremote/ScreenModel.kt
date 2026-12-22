@@ -1,6 +1,7 @@
 package dev.okumura.orcaremote
 
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -22,8 +23,8 @@ internal class ScreenModel<T>(private val fetch: suspend () -> T) : ViewModel() 
     var data by mutableStateOf<T?>(null)
         private set
 
-    /** When the read that brought [data] began. */
-    var askedAt = 0L
+    /** When the read that brought [data] began. A state of its own: a later read may bring the same again. */
+    var askedAt by mutableLongStateOf(0)
         private set
     var loading by mutableStateOf(false)
         private set

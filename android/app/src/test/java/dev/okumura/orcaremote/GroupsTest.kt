@@ -47,6 +47,7 @@ class GroupsTest {
         }
     }
 
+    private fun lines(layout: HomeLayout) = layout.sections.indices.filter(layout::lineBefore)
     private fun bot(kind: String, id: String) = SidebarItem(kind, id)
     private val groups = listOf(GroupRef("g1", "朝会"), GroupRef("g2", "夜会"), GroupRef("g3", "未配置"))
 
@@ -97,8 +98,11 @@ class GroupsTest {
             "f3" to listOf("bot:d"),
             null to listOf("group:g3"),
         ), entries(homeLayout(bots, sidebar)))
+        assertEquals(listOf("c", "main", "b", "a", "d"), homeLayout(bots, sidebar).bots.map { it.id })
+        assertEquals("a line after a folder, where rows outside of any follow", listOf(2, 5), lines(homeLayout(bots, sidebar)))
         // Without it, the usual order: folders, then loose items.
         assertEquals(listOf("f1", "f2", "f3", null), homeLayout(bots, sidebar.copy(topLevel = null)).sections.map { it.folder?.id })
+        assertEquals(listOf(3), lines(homeLayout(bots, sidebar.copy(topLevel = null))))
         // It never applies to the bot-only layout.
         assertEquals(listOf(null to listOf("bot:main", "bot:b", "bot:c", "bot:d"), "f1" to listOf("bot:a")),
             entries(homeLayout(bots, Sidebar(listOf(SidebarFolder("f1", "開発", listOf("a"))), foldersAvailable = true,
@@ -116,6 +120,7 @@ class GroupsTest {
             val layout = homeLayout(bots, sidebar)
             assertEquals(listOf(null to listOf("bot:main", "bot:b", "bot:c", "bot:d"), "f1" to listOf("bot:a")), entries(layout))
             assertEquals(groups, layout.separateGroups)
+            assertEquals("the groups have a heading of their own", emptyList<Int>(), lines(layout))
         }
         val unreadable = homeLayout(bots, Sidebar(folders.map { it.copy(items = emptyList()) }, groups,
             foldersAvailable = false, groupsAvailable = true, looseItems = emptyList()))

@@ -368,7 +368,6 @@ private fun RemoteApp(
                     { nav.navigate(ChatsRoute(it)) },
                     { nav.navigate(SummaryRoute) },
                     { nav.navigate(TasksRoute) },
-                    openConversation,
                 ) { nav.navigate(GroupRoute(it.id, it.name)) { launchSingleTop = true } }
             }
         }
@@ -432,7 +431,7 @@ private fun RemoteApp(
         }
         composable<ItemRoute> { entry ->
             val (bot, number) = entry.toRoute<ItemRoute>()
-            if (api != null) ItemScreen(api, bot, number, back, openSettings, openConversation) { sheet.open(ItemRef(bot, number)) }
+            if (api != null) ItemScreen(api, bot, number, back, openSettings, openConversation) { sheet.open(ItemRef(bot, number), it, link = true) }
         }
         composable<SummaryRoute> {
             if (api != null) SummaryScreen(api, back, openSettings, openConversation)
