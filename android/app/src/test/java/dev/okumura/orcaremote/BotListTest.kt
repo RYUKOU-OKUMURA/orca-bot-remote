@@ -184,6 +184,24 @@ class BotListTest {
     }
 
     @Test
+    fun replyOfAPausedBotIsNotKnownAsItsRowDoesNotShowIt() {
+        val meta = store()
+        fun leaveAfter(shown: Bot) = ShownReplies(meta).run {
+            show(listOf(shown))
+            left(recreating = false)
+        }
+        val news = bot("つぎ", at = 2)
+        // Never seen before: neither the reply nor that there was none.
+        leaveAfter(news.copy(paused = true))
+        assertNull(meta.seen("予定係"))
+        leaveAfter(bot("はじめ"))
+        leaveAfter(news.copy(paused = true))
+        assertTrue("once it runs again", meta.newReply(news))
+        leaveAfter(news)
+        assertFalse(meta.newReply(news))
+    }
+
+    @Test
     fun rowShowsTheMarkThatAsksMostOfTheOwner() {
         val idle = bot("返事")
         val busy = idle.copy(working = true)

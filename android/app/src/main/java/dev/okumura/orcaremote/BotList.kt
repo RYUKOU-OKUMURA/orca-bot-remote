@@ -73,8 +73,11 @@ internal fun botMark(bot: Bot, waiting: Boolean, news: Boolean) = when {
 internal class ShownReplies(private val meta: ChatMetaStore) : ViewModel() {
     private val shown = mutableMapOf<String, Int>()
 
-    /** A row without a reply, which one that could not be read looks like too, leaves what was known. */
-    fun show(bots: List<Bot>) = bots.forEach { bot ->
+    /**
+     * A row without a reply, which one that could not be read looks like too, leaves what was known. So does that of a paused bot,
+     * which says only that it is paused.
+     */
+    fun show(bots: List<Bot>) = bots.filterNot(Bot::paused).forEach { bot ->
         shown[bot.name] = bot.replyHash.takeIf { it != 0 } ?: shown[bot.name] ?: meta.seen(bot.name) ?: 0
     }
 
