@@ -311,8 +311,11 @@ private fun RemoteApp(
         lifecycle.reread({ 5_000L.takeIf { unsure() } }) { sheet.outbox.verify() }
     }
 
-    // Screens with a message box show it on top of that.
-    val hasDock = currentEntry?.destination?.let { it.hasRoute<MainRoute>() || it.hasRoute<ConversationRoute>() || it.hasRoute<GroupRoute>() }
+    // Screens with a message box show it on top of that. The main one has a box only while it shows a chat.
+    val mainChat = remember(currentEntry) {
+        currentEntry?.takeIf { it.destination.hasRoute<MainRoute>() }?.savedStateHandle?.getStateFlow<String?>(MainChatKey, null)
+    }?.collectAsState()
+    val hasDock = currentEntry?.destination?.let { mainChat?.value != null || it.hasRoute<ConversationRoute>() || it.hasRoute<GroupRoute>() }
     val inSettings = currentEntry?.destination?.hasRoute<SettingsRoute>() == true
     var afloat by remember { mutableIntStateOf(0) }
     CompositionLocalProvider(LocalAfloat provides with(LocalDensity.current) { afloat.toDp() }) { NavHost(nav, if (settingsFirst) SettingsRoute else MainRoute()) {
