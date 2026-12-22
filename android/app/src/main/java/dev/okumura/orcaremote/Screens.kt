@@ -903,7 +903,7 @@ private fun FoldedMessage(presentation: MessagePresentation) {
     }
 }
 
-private fun conversationSendError(error: ApiError) = when (error) {
+internal fun conversationSendError(error: ApiError) = when (error) {
     ApiError.CONFLICT -> "このチャットは閉じているため送れません"
     ApiError.BAD_REQUEST -> "本文・コマンドの引数・スキル・添付を確認してください"
     else -> error.text
