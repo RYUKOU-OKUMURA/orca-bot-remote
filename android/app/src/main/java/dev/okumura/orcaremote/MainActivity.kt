@@ -49,6 +49,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
 import androidx.navigation.NavDestination.Companion.hasRoute
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
@@ -264,13 +265,15 @@ private fun RemoteApp(
         } else saved
         return chatOpenAction(bot, chatId, mainChatId, main != null)
     }
-    val openConversation = { bot: String, chatId: String, title: String ->
-        scope.launch {
-            when (chatAction(bot, chatId)) {
-                ChatOpenAction.POP_TO_MAIN -> nav.popBackStack<MainRoute>(inclusive = false)
-                ChatOpenAction.PUSH -> nav.navigate(ConversationRoute(bot, chatId, title)) { launchSingleTop = true }
-            }
+    // Returns once the chat is in front.
+    suspend fun showConversation(bot: String, chatId: String, title: String) {
+        when (chatAction(bot, chatId)) {
+            ChatOpenAction.POP_TO_MAIN -> nav.popBackStack<MainRoute>(inclusive = false)
+            ChatOpenAction.PUSH -> nav.navigate(ConversationRoute(bot, chatId, title)) { launchSingleTop = true }
         }
+    }
+    val openConversation = { bot: String, chatId: String, title: String ->
+        scope.launch { showConversation(bot, chatId, title) }
         Unit
     }
 
@@ -386,9 +389,11 @@ private fun RemoteApp(
             if (api != null) ShareScreen(api, meta, back, openSettings) { bot, chat ->
                 val draft = entry.savedStateHandle.get<String>(SharedDraftKey)
                 nav.navigate(ChatsRoute(bot, entry.id)) { popUpTo<ShareRoute> { inclusive = true } }
-                if (chat == null) nav.navigate(NewChatRoute(bot, entry.id))
-                else openConversation(bot, chat.id, chat.displayTitle)
-                nav.currentBackStackEntry?.savedStateHandle?.set(SharedDraftKey, draft)
+                // At once, unless the server has to be asked first.
+                scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                    if (chat == null) nav.navigate(NewChatRoute(bot, entry.id)) else showConversation(bot, chat.id, chat.displayTitle)
+                    nav.currentBackStackEntry?.savedStateHandle?.set(SharedDraftKey + chat?.id.orEmpty(), draft)
+                }
             }
         }
         composable<ChatsRoute> { entry ->

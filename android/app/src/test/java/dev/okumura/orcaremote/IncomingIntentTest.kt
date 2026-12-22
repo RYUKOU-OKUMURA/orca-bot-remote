@@ -1,6 +1,12 @@
 package dev.okumura.orcaremote
 
 import android.content.Intent
+import androidx.lifecycle.SavedStateHandle
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -27,6 +33,41 @@ class IncomingIntentTest {
         assertEquals(SharedDraft("件名\n本文", listOf("content://a", "content://b", "content://c")), multi)
         assertNull(sharedDraft(Intent.ACTION_VIEW, "件名", null, emptyList(), emptyList()))
         assertNull(sharedDraft(Intent.ACTION_SEND, null, "", emptyList(), emptyList()))
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test fun whatIsSharedGoesOnceIntoTheBoxOfItsOwnChat() = runTest {
+        val screen = SavedStateHandle()   // the main screen's, for every chat it shows
+        fun box() = SendModel(SavedStateHandle(), ChatDraft(SavedStateHandle(), AttachmentLimits.Conversation)) { "" }
+        val home = box().apply { draft = "書きかけ" }
+        val other = box()
+        val read = CompletableDeferred<Unit>()
+        val files = mutableListOf<String>()
+        fun show(chat: SendModel<String>, id: String) =
+            launch { applySharedDrafts(screen, chat, id) { read.await(); files += it } }.also { runCurrent() }
+        fun share(id: String, draft: SharedDraft) {
+            screen[SharedDraftKey + id] = apiJson.encodeToString(draft)
+            runCurrent()
+        }
+
+        // The screen turns to another chat before the shared file is read.
+        val first = show(home, "home")
+        share("home", SharedDraft("共有した文章", listOf("content://a"), textTruncated = true))
+        first.cancel()
+        read.complete(Unit)
+        show(other, "other").cancel()
+        assertEquals("", other.draft)
+
+        show(home, "home").cancel()
+        val again = show(home, "home")
+        assertEquals("書きかけ\n共有した文章", home.draft)
+        assertEquals(listOf("content://a"), files)
+        assertEquals("共有した文章は先頭の10,000文字まで取り込みました。送信前に内容を確認してください", home.chat?.notice)
+
+        // The chat is in front already when the next one comes.
+        share("home", SharedDraft("もう1つ", emptyList()))
+        assertEquals("書きかけ\n共有した文章\nもう1つ", home.draft)
+        again.cancel()
     }
 
     @Test fun widgetAndNotificationLinksAreAccepted() {
