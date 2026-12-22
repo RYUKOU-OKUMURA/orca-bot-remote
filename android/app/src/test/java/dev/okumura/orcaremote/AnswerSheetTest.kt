@@ -153,7 +153,7 @@ class AnswerSheetTest {
         sheet.answer(AnswerPage(b, 1), "先週の写真", 5_000)
         sheet.slide()
         assertFalse(b in sheet.items)
-        sheet.undo()
+        sheet.undo(requireNotNull(sheet.outbox.shown))
         assertEquals(AnswerPage(b, 1), sheet.target)
         sheet.slide()
         assertEquals("朝7時", sheet.chosen(AnswerPage(b, 0)))
@@ -179,7 +179,7 @@ class AnswerSheetTest {
         sheet.slide()
         sheet.answer(AnswerPage(b, 1), "使う", 5_000)
         assertFalse(sheet.open)
-        sheet.undo()
+        sheet.undo(requireNotNull(sheet.outbox.shown))
         assertTrue(sheet.open)
         sheet.load()
         sheet.slide()
@@ -289,6 +289,47 @@ class AnswerSheetTest {
     }
 
     @Test
+    fun buttonOfALineThatIsGoingAwayDoesNothing() = runTest(dispatcher) {
+        for (failure in listOf(null, ApiError.CONNECTION)) {
+            three()
+            posted.clear()
+            refused = ApiError.CONNECTION
+            val sheet = sheet().opened(a)
+            sheet.answer(AnswerPage(a), "はい", 5_000)
+            sheet.slide()
+            pass(5_000)
+            sheet.close()
+            val failed = requireNotNull(sheet.outbox.shown)
+            // Whether the second try arrives or fails as well.
+            refused = failure
+            sheet.retry(failed)
+            sheet.retry(failed)
+            assertEquals(2, posted.size)
+            sheet.show(failed)
+            assertFalse(sheet.open)
+            sheet.undo(failed)
+            assertEquals(OutState.FAILED.takeIf { failure != null }, sheet.outbox.shown?.state)
+        }
+    }
+
+    @Test
+    fun confirmationIsOverOnceTheItemTellsThatTheAnswerArrived() = runTest(dispatcher) {
+        three()
+        refused = ApiError.UNKNOWN_RESULT
+        val sheet = sheet().opened(a)
+        sheet.answer(AnswerPage(a), "はい", 5_000)
+        sheet.slide()
+        pass(5_000)
+        sheet.retry(requireNotNull(sheet.outbox.shown))
+        assertNotNull(sheet.confirming)
+        close(a)
+        sheet.outbox.verify()
+        assertNull(sheet.confirming)
+        sheet.confirm(send = true)
+        assertEquals(1, posted.size)
+    }
+
+    @Test
     fun lookingAtAFailedAnswerEndsTheFailureAndKeepsTheWords() = runTest(dispatcher) {
         three()
         refused = ApiError.CONNECTION
@@ -318,7 +359,7 @@ class AnswerSheetTest {
         assertEquals("はい", sheet.confirming?.text)
         sheet.confirm(send = false)
         assertEquals(1, posted.size)
-        assertTrue(sheet.outbox.unknown(a))
+        assertNotNull(sheet.outbox.unknown(a))
         // From its own page, here with another answer.
         sheet.moved(AnswerPage(a))
         sheet.answer(AnswerPage(a), "直す", 5_000)

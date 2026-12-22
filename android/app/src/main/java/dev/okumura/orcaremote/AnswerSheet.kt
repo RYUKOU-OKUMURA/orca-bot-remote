@@ -191,9 +191,11 @@ internal class AnswerSheetModel(
     private var linked: ItemRef? = null
     var notice by mutableStateOf<String?>(null)
 
-    /** Ready to go, but an earlier try may have arrived. */
-    var confirming by mutableStateOf<Answer?>(null)
-        private set
+    /** An answer that is ready to go, with the earlier try that may have arrived. */
+    private var doubted by mutableStateOf<Pair<Answer, Outgoing>?>(null)
+
+    /** The owner has to say whether it goes, unless the earlier one has turned out to have arrived. */
+    val confirming get() = doubted?.takeIf { outbox.current(it.second) != null }?.first
     var explaining by mutableStateOf(false)
         private set
     var exit by mutableStateOf<SheetExit?>(null)
@@ -231,7 +233,7 @@ internal class AnswerSheetModel(
             close()
             server = key
             works = emptyList()
-            confirming = null
+            doubted = null
             save()
         } else if (open && reads == null) begin(place?.item, link = false)
     }
@@ -414,7 +416,8 @@ internal class AnswerSheetModel(
         keep(work)
         val said = if (asks.size < 2) text else asks.indices.joinToString("、", transform = chosen::getValue)
         val answer = Answer(source.connection, page.item, question?.eventId, whole, said, work.id)
-        if (outbox.unknown(page.item)) confirming = answer
+        val unknown = outbox.unknown(page.item)
+        if (unknown != null) doubted = answer to unknown
         else {
             outbox.hold(answer, undoTime)
             moveOn(page.item)
@@ -423,13 +426,14 @@ internal class AnswerSheetModel(
 
     /** Sends [entry] again, at once or after the owner has confirmed that it may arrive twice. */
     fun retry(entry: Outgoing) {
-        if (entry.state == OutState.UNKNOWN) confirming = entry.answer else resend(entry.answer)
+        val now = outbox.current(entry) ?: return
+        if (now.state == OutState.UNKNOWN) doubted = now.answer to now else resend(now.answer)
     }
 
     fun confirm(send: Boolean) {
-        val answer = confirming ?: return
-        confirming = null
-        if (send) resend(answer)
+        val answer = confirming
+        doubted = null
+        if (send && answer != null) resend(answer)
     }
 
     private fun resend(answer: Answer) {
@@ -438,12 +442,13 @@ internal class AnswerSheetModel(
     }
 
     /** Back to the question whose answer completed the item. */
-    fun undo() {
-        outbox.undo()?.let { open(it.item) }
+    fun undo(entry: Outgoing) {
+        outbox.undo(entry)?.let { open(it.item) }
     }
 
     /** What went wrong is behind the owner once they look at its item. */
     fun show(entry: Outgoing) {
+        if (outbox.current(entry) == null) return
         outbox.drop(entry)
         open(entry.answer.item)
     }
@@ -894,7 +899,7 @@ internal fun OutboxLine(entry: Outgoing, sheet: AnswerSheetModel, meta: ChatMeta
             )
         }
         when {
-            held -> UndoButton(entry, sheet::undo)
+            held -> UndoButton(entry) { sheet.undo(entry) }
             wrongToken -> SlotButton("設定を開く", click = settings)
             entry.pressing -> SlotButton("再試行") { sheet.retry(entry) }
         }

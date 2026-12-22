@@ -11,6 +11,7 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -68,8 +69,9 @@ class OutboxTest {
         outbox.hold(answer("はい"), 5_000)
         assertTrue(outbox.hides(first, "q1", 0))
         pass(4_000)
-        assertEquals("はい", outbox.undo()?.text)
-        assertNull(outbox.undo())
+        val held = requireNotNull(outbox.shown)
+        assertEquals("はい", outbox.undo(held)?.text)
+        assertNull(outbox.undo(held))
         assertFalse(outbox.hides(first, "q1", 0))
         pass(60_000)
         assertEquals(emptyList<String>(), sent)
@@ -86,6 +88,19 @@ class OutboxTest {
         pass(4_999)
         assertEquals(listOf("はい"), sent)
         pass(1)
+        assertEquals(listOf("はい", "あとで"), sent)
+    }
+
+    @Test
+    fun takingBackAnAnswerThatIsOnItsWayLeavesTheNextOneAlone() = runTest {
+        val outbox = outbox()
+        outbox.hold(answer("はい"), 5_000)
+        val first = requireNotNull(outbox.shown)
+        outbox.hold(answer("あとで", second), 5_000)
+        // Its line is still drawn while it gives way.
+        assertNull(outbox.undo(first))
+        assertEquals(OutState.HELD, outbox.shown?.state)
+        pass(5_000)
         assertEquals(listOf("はい", "あとで"), sent)
     }
 
@@ -131,7 +146,7 @@ class OutboxTest {
         // An answer that can still be taken back comes before it, as only that runs out.
         outbox.hold(answer("あとで", second), 5_000)
         assertEquals("あとで", outbox.shown?.answer?.said)
-        outbox.undo()
+        outbox.undo(requireNotNull(outbox.shown))
         assertEquals(failed, outbox.shown)
         refused = null
         outbox.resend(failed.answer)
@@ -207,14 +222,14 @@ class OutboxTest {
         outbox.hold(answer("はい"), 0)
         pass(0)
         assertEquals(OutState.UNKNOWN, outbox.shown?.state)
-        assertTrue(outbox.unknown(first))
+        assertNotNull(outbox.unknown(first))
         assertFalse(outbox.hides(first, "q1", 0))
         // Only a failure that is known can be forgotten.
         outbox.drop(requireNotNull(outbox.shown))
         for (unclear in listOf(null, waiting("q1"), waiting(null))) {
             item = unclear
             outbox.verify()
-            assertTrue(outbox.unknown(first))
+            assertNotNull(outbox.unknown(first))
         }
         item = closed
         outbox.verify()
@@ -263,7 +278,7 @@ class OutboxTest {
         item = waiting("q2")
         outbox.hold(answer("はい", question = null), 0)
         pass(0)
-        assertTrue(outbox.unknown(first))
+        assertNotNull(outbox.unknown(first))
     }
 
     @Test

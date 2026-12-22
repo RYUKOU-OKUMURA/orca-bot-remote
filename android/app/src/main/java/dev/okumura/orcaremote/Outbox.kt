@@ -90,10 +90,13 @@ internal class Outbox(
         }
     }
 
-    /** Takes back the answer that is still held. */
-    fun undo(): Answer? {
+    /** [entry] as long as it is what the owner was shown: the line that shows it can still be pressed while it slides away. */
+    fun current(entry: Outgoing) = entries.firstOrNull { it.id == entry.id && it.state == entry.state }
+
+    /** Takes back [entry], unless it is no longer held. */
+    fun undo(entry: Outgoing): Answer? {
+        val held = current(entry) ?: return null
         undoing?.cancel()
-        val held = entries.firstOrNull { it.state == OutState.HELD } ?: return null
         entries = entries - held
         return held.answer
     }
@@ -131,7 +134,8 @@ internal class Outbox(
         if (waits.isEmpty() || asked != null && waits != asked) settle(entry.id, OutState.UNKNOWN) { it.copy(state = OutState.DONE) }
     }
 
-    fun unknown(item: ItemRef) = entries.any { it.state == OutState.UNKNOWN && it.answer.item == item }
+    /** The answer to [item] that may have arrived. */
+    fun unknown(item: ItemRef) = entries.firstOrNull { it.state == OutState.UNKNOWN && it.answer.item == item }
 
     /** The answer that [work] gave; null when this process was not given one, or gave it back. */
     fun from(work: String): Outgoing? = entries.lastOrNull { it.answer.work == work }
@@ -169,7 +173,7 @@ internal class Outbox(
     }
 
     private fun add(answer: Answer, undoTime: Long): Outgoing {
-        val entry = Outgoing(++lastId, answer, OutState.HELD, now(), undoTime, unsure = unknown(answer.item))
+        val entry = Outgoing(++lastId, answer, OutState.HELD, now(), undoTime, unsure = unknown(answer.item) != null)
         entries = entries.filterNot { it.answer.item == answer.item && it.state != OutState.DONE } + entry
         return entry
     }
