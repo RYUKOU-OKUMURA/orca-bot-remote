@@ -45,6 +45,7 @@ import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import java.util.UUID
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 
@@ -216,9 +217,10 @@ internal class GroupChat(
         viewModelScope.launch { load() }
     }
 
-    suspend fun load(afterCurrent: Boolean = false) {
+    /** [quiet] is the screen's own repeated read: it does not hold up the confirmation, which checks what it approves by itself. */
+    suspend fun load(afterCurrent: Boolean = false, quiet: Boolean = false) {
         if (afterCurrent) loadMutex.lock() else if (!loadMutex.tryLock()) return
-        loading = true
+        loading = !quiet
         try {
             val started = ++loadsStarted
             val page = fetch()
@@ -372,6 +374,16 @@ internal fun GroupScreen(api: OrcaApi, groupId: String, name: String, back: () -
     }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(chat, lifecycle) { lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { chat.load() } }
+    val every = rereadEvery(chat.loadError)
+    LaunchedEffect(chat, lifecycle, every) {
+        if (every != null) lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (true) {
+                delay(every)
+                // The read that follows a send would only have to wait for this one.
+                if (!chat.sending) chat.load(quiet = true)
+            }
+        }
+    }
     val listState = rememberLazyListState()
     val operation = chat.operation
     LaunchedEffect(operation, chat.sending) { if (operation != null && chat.sending) listState.requestScrollToItem(0) }

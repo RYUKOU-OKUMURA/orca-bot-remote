@@ -37,6 +37,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.res.painterResource
@@ -50,6 +51,7 @@ import androidx.compose.runtime.remember
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
+import kotlinx.coroutines.delay
 
 internal enum class StripGroup(val label: String) { WAITING("判断待ち"), WORKING("進行中"), DONE("きょう終わったこと") }
 
@@ -82,7 +84,7 @@ private class SpreadWhenWhole(private val count: Int) : Arrangement.Horizontal {
 /** With [OrcaGap] outside, puts the numbers on the page's 16dp edge while the ripple reaches past them. */
 private val StripCellPadding = OrcaInset - OrcaGap
 
-/** One board read for the strip: after the conversation first shows, then only when the board changes. */
+/** The board for the main chat's numbers: once the conversation shows, whenever the board changes, and now and then in case nothing tells. */
 @Composable
 internal fun rememberStripModel(api: OrcaApi, enabled: Boolean, ready: Boolean): ScreenModel<BoardSnapshot>? {
     if (!enabled) return null
@@ -91,6 +93,14 @@ internal fun rememberStripModel(api: OrcaApi, enabled: Boolean, ready: Boolean):
     // Subscribing replays "everything changed", so each return to the screen also reads once; not before the conversation shows.
     LaunchedEffect(model, lifecycle, api, ready) {
         if (ready) lifecycle.collectLiveUpdates(api.connection, ScreenUpdates.BOARD) { model.load(afterCurrent = true) }
+    }
+    LaunchedEffect(model, lifecycle, ready) {
+        if (ready) lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                delay(30_000)
+                model.load()
+            }
+        }
     }
     return model
 }

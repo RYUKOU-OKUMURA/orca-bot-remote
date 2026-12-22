@@ -236,28 +236,23 @@ class ApiTest {
         assertTrue(apiJson.decodeFromString<Messages>("""{"entries":[]}""").activeWorkers.isEmpty())
         val workers = apiJson.decodeFromString<Messages>("""{"entries":[],"activeWorkers":[{"title":"review"}]}""").activeWorkers
         assertEquals(listOf(ActiveWorker("review")), workers)
-        assertTrue(shouldPoll(null, null, workers))
-        assertFalse(shouldPoll(null, ApiError.UNAUTHORIZED, workers))
-        assertTrue(shouldPoll("running", null))
+        assertTrue(Messages(entries = emptyList(), activeWorkers = workers).working)
     }
 
     @Test
-    fun onlyWorkingStatePolls() {
-        assertTrue(shouldPoll("working", null))
-        for (state in listOf(null, "done", "idle", "blocked", "waiting", "unknown")) {
-            assertFalse("Unexpected polling state: $state", shouldPoll(state, null))
+    fun anOpenConversationIsAlwaysReadAgainAndFasterWhileWorking() {
+        fun every(state: String?) = rereadEvery(null, Messages(state, emptyList()).working)
+        for (state in listOf("working", "running")) assertEquals(5_000L, every(state))
+        for (state in listOf(null, "done", "idle", "blocked", "waiting", "unknown")) assertEquals("$state", 10_000L, every(state))
+    }
+
+    @Test
+    fun readingAgainStopsOnlyAfterErrorsItCannotCure() {
+        for (error in listOf(ApiError.ORCA, ApiError.TIMEOUT, ApiError.CONNECTION)) {
+            assertEquals(10_000L, rereadEvery(error))
+            assertEquals(5_000L, rereadEvery(error, working = true))
         }
-    }
-
-    @Test
-    fun pollingContinuesOnlyAfterTransientErrorsWhileWorking() {
-        assertFalse(shouldPoll("working", ApiError.UNAUTHORIZED))
-        assertFalse(shouldPoll("working", ApiError.NOT_FOUND))
-        assertFalse(shouldPoll("working", ApiError.RESPONSE))
-        assertTrue(shouldPoll("working", ApiError.ORCA))
-        assertTrue(shouldPoll("working", ApiError.TIMEOUT))
-        assertTrue(shouldPoll("working", ApiError.CONNECTION))
-        assertFalse(shouldPoll("done", ApiError.ORCA))
+        for (error in listOf(ApiError.UNAUTHORIZED, ApiError.NOT_FOUND, ApiError.RESPONSE)) assertNull(rereadEvery(error, working = true))
     }
 
     @Test

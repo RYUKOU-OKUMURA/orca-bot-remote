@@ -199,11 +199,16 @@ internal class SendModel<T>(
 internal fun canSubmit(deliveryUncertain: Boolean, resendConfirmed: Boolean): Boolean =
     deliveryUncertain == resendConfirmed
 
-internal fun shouldPoll(state: String?, error: ApiError?, activeWorkers: List<ActiveWorker> = emptyList()): Boolean =
-    (state == "working" || state == "running" || activeWorkers.isNotEmpty()) && when (error) {
-    null, ApiError.ORCA, ApiError.TIMEOUT, ApiError.CONNECTION -> true
-    else -> false
+/**
+ * How often an open conversation is read again, or null when another read cannot help. Nothing else may tell that it changed:
+ * the event stream runs only with notifications on, can be cut off for a minute, and does not know group chats.
+ */
+internal fun rereadEvery(error: ApiError?, working: Boolean = false): Long? = when (error) {
+    null, ApiError.ORCA, ApiError.TIMEOUT, ApiError.CONNECTION -> if (working) 5_000 else 10_000
+    else -> null
 }
+
+internal val Messages.working: Boolean get() = state == "working" || state == "running" || activeWorkers.isNotEmpty()
 
 internal fun relativeTime(
     timestamp: Long?,

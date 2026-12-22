@@ -1,9 +1,11 @@
 package dev.okumura.orcaremote
 
 import androidx.lifecycle.SavedStateHandle
+import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
@@ -47,6 +49,10 @@ class GroupChatTest {
         newId = { "id-${++ids}" },
     )
 
+    private fun GroupChat.refresh(quiet: Boolean = false) {
+        viewModelScope.launch { load(quiet = quiet) }
+    }
+
     private fun GroupChat.loaded(page: GroupMessages) = apply {
         pages.trySend(page)
         refresh()
@@ -86,6 +92,23 @@ class GroupChatTest {
         chat.send()
         main.scheduler.runCurrent()
         assertEquals(4L, posts.single().revision)
+    }
+
+    @Test
+    fun aQuietReadUnderWayHoldsUpNoConfirmationAndStillAsksAgainForWhatItBrings() {
+        val chat = chat().loaded(page(3))
+        chat.edit("全員へ")
+        chat.loaded(page(4))
+        chat.refresh(quiet = true)
+        main.scheduler.runCurrent()
+        assertFalse(chat.loading)
+        chat.confirm(chat.data!!.addressee)
+        assertTrue(chat.canSend)
+        pages.trySend(page(5))
+        main.scheduler.runCurrent()
+        assertEquals(4L, chat.addressee?.revision)
+        assertFalse(chat.canSend)
+        assertEquals("全員へ", chat.draft)
     }
 
     @Test

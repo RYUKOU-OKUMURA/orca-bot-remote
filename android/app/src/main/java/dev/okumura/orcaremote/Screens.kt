@@ -731,16 +731,11 @@ internal fun ConversationScreen(
         }
     }
     BackHandler(sender.sending) {}
-    fun shouldPollNow(): Boolean {
-        val messages = model.data?.messages ?: return false
-        return shouldPoll(messages.state, model.error, messages.activeWorkers)
-    }
-    val polling = shouldPollNow()
-    LaunchedEffect(lifecycle, model, polling) {
-        if (polling) lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+    val every = rereadEvery(model.error, model.data?.messages?.working == true)
+    LaunchedEffect(lifecycle, model, every) {
+        if (every != null) lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (true) {
-                delay(5_000)
-                if (!shouldPollNow()) break
+                delay(every)
                 model.load()
             }
         }
