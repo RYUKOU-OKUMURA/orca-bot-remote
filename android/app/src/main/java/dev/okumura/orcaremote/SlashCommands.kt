@@ -66,6 +66,7 @@ internal fun ConversationInput(
     slot: DockSlot?,
     slotBusy: Boolean,
     act: (SlotAction) -> Unit,
+    covered: MutableIntState,
     openWaiting: (DockSlot.Waiting) -> Unit,
     openAdd: () -> Unit,
     run: (CommandInput, Boolean) -> Unit,
@@ -116,7 +117,7 @@ internal fun ConversationInput(
     val query = slashQuery(sender.draft)
     val found = remember(catalog, query) { query?.let { catalog?.filtered(it) } }
         ?.takeIf { enabled && ready && (it.commands.isNotEmpty() || it.skills.isNotEmpty()) }
-    ChatDock(slot, slotBusy, act, openWaiting, panel = if (found == null || (slot as? DockSlot.Notice)?.pressing == true) null else {
+    ChatDock(slot, slotBusy, act, covered, openWaiting, panel = if (found == null || (slot as? DockSlot.Notice)?.pressing == true) null else {
         {
             LazyColumn(Modifier.slotPanel(), contentPadding = PaddingValues(top = 8.dp, bottom = 8.dp + SlotTuck)) {
                 items(found.commands) { cmd ->

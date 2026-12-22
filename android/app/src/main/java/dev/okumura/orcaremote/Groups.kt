@@ -25,6 +25,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -391,6 +392,7 @@ internal fun GroupScreen(api: OrcaApi, meta: ChatMetaStore, groupId: String, nam
     }
     val retry = rememberRetry(chat.loadError) { chat.load(afterCurrent = true) }
     val listState = rememberLazyListState()
+    val covered = remember { mutableIntStateOf(0) }
     val operation = chat.operation
     LaunchedEffect(operation, chat.sending) { if (operation != null && chat.sending) listState.requestScrollToItem(0) }
     var resend by remember { mutableStateOf(false) }
@@ -417,7 +419,7 @@ internal fun GroupScreen(api: OrcaApi, meta: ChatMetaStore, groupId: String, nam
             if (data == null) Box(body, Alignment.Center) {
                 if (loadError == null) CircularProgressIndicator() else LoadError(loadError, retry.busy, settings, Modifier, retry.run)
             } else ChatList(
-                listState, messages.firstOrNull { it.role != "owner" }?.id, empty = messages.isEmpty() && operation == null && chat.sent.isEmpty(), body,
+                listState, covered, messages.firstOrNull { it.role != "owner" }?.id, empty = messages.isEmpty() && operation == null && chat.sent.isEmpty(), body,
                 end = { Spacer(Modifier.height(OrcaGap)) },
             ) {
                 if (operation != null) item("operation") {
@@ -457,7 +459,7 @@ internal fun GroupScreen(api: OrcaApi, meta: ChatMetaStore, groupId: String, nam
                 }
             }
             ChatDock(
-                slot, retry.busy, act,
+                slot, retry.busy, act, covered,
                 panel = if (!stopped) null else {
                     {
                         SlotPanel {

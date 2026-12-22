@@ -41,6 +41,7 @@ import androidx.compose.material3.ProvideTextStyle
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.MutableIntState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -59,7 +60,6 @@ import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
-import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -75,7 +75,6 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.offset
 
 internal enum class SlotAction(val label: String) {
     RETRY("再試行"), SETTINGS("設定を開く"), CLOSE("閉じる"), MARK_SENT("送信済みとして閉じる")
@@ -143,32 +142,43 @@ internal fun dockSlot(
 internal val SlotTuck = 24.dp
 private val SlotShape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
 
-private fun Modifier.tucked() = layout { measurable, constraints ->
-    val hidden = SlotTuck.roundToPx()
-    val box = measurable.measure(constraints.offset(vertical = hidden).copy(minHeight = 0))
-    layout(box.width, (box.height - hidden).coerceAtLeast(0)) { box.place(0, 0) }
-}
-
-/** The message box with [slot] on top; [panel] takes its place. Neither ever pushes the box off a small screen. */
+/**
+ * The message box with [slot] on top; [panel] takes its place. Neither ever pushes the box off a small screen.
+ * [covered] is how many pixels of the conversation they stand on, for [ChatList].
+ */
 @Composable
 internal fun ChatDock(
-    slot: DockSlot?, busy: Boolean, act: (SlotAction) -> Unit, openWaiting: (DockSlot.Waiting) -> Unit = {},
+    slot: DockSlot?, busy: Boolean, act: (SlotAction) -> Unit, covered: MutableIntState, openWaiting: (DockSlot.Waiting) -> Unit = {},
     panel: (@Composable () -> Unit)? = null, input: @Composable () -> Unit,
 ) {
     // Still drawn while it slides away.
     var last by remember { mutableStateOf(slot) }
     if (slot != null) last = slot
-    Column(Modifier.fillMaxWidth().padding(start = OrcaInset, end = OrcaInset, bottom = 8.dp)) {
-        val place = Modifier.weight(1f, fill = false).fillMaxWidth().tucked()
-        if (panel != null) Box(place) { panel() }
-        else AnimatedVisibility(slot != null, place, expandVertically(tween(250), Alignment.Top), shrinkVertically(tween(200), Alignment.Top)) {
-            when (val shown = last) {
-                is DockSlot.Notice -> SlotPanel { SlotLines(shown, busy, act) }
-                is DockSlot.Waiting -> WaitingLine(shown) { openWaiting(shown) }
-                null -> Unit
-            }
+    Layout(
+        contents = listOf(
+            {
+                if (panel != null) panel()
+                else AnimatedVisibility(slot != null, enter = expandVertically(tween(250), Alignment.Top), exit = shrinkVertically(tween(200), Alignment.Top)) {
+                    when (val shown = last) {
+                        is DockSlot.Notice -> SlotPanel { SlotLines(shown, busy, act) }
+                        is DockSlot.Waiting -> WaitingLine(shown) { openWaiting(shown) }
+                        null -> Unit
+                    }
+                }
+            },
+            input,
+        ),
+        modifier = Modifier.fillMaxWidth().padding(start = OrcaInset, end = OrcaInset, bottom = 8.dp),
+    ) { (above, below), constraints ->
+        val box = below.first().measure(constraints.copy(minHeight = 0))
+        val tuck = SlotTuck.roundToPx()
+        val line = above.firstOrNull()?.measure(constraints.copy(minHeight = 0, maxHeight = constraints.maxHeight - box.height + tuck))
+        val shown = ((line?.height ?: 0) - tuck).coerceAtLeast(0)
+        covered.intValue = shown
+        layout(box.width, shown + box.height) {
+            line?.place(0, 0)
+            box.place(0, shown)
         }
-        input()
     }
 }
 

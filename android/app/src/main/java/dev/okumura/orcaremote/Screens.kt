@@ -54,6 +54,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -794,6 +795,7 @@ internal fun ConversationScreen(
     viewing?.let { ImageViewer(it, fetchImage) { viewing = null } }
 
     val listState = rememberLazyListState()
+    val covered = remember { mutableIntStateOf(0) }
     val pending = sender.pendingMessage
     val pendingStatus = pendingState(
         sender.sending, sender.error != null || sender.pendingAttachmentError != null,
@@ -840,7 +842,7 @@ internal fun ConversationScreen(
             if (messages == null) Box(body, Alignment.Center) {
                 if (error == null) CircularProgressIndicator() else LoadError(error, retry.busy, settings, Modifier, retry.run)
             } else ChatList(
-                listState, rows.firstOrNull { (_, entry) -> entry is Entry.Message && entry.role == "assistant" }?.first,
+                listState, covered, rows.firstOrNull { (_, entry) -> entry is Entry.Message && entry.role == "assistant" }?.first,
                 empty = messages.entries.isEmpty() && sender.sentMessages.isEmpty() && pending == null, body,
                 end = {
                     if (messages.activeWorkers.isNotEmpty()) WorkingLine("作業中 · " + messages.activeWorkers.joinToString("、") { it.title })
@@ -892,6 +894,7 @@ internal fun ConversationScreen(
                         SlotAction.MARK_SENT -> sender.markAsSent()
                     }
                 },
+                covered,
                 openWaiting = { if (it.count == 1) openItem(it.first.bot, it.first.number) else openItems() },
                 openAdd = {
                     focus.clearFocus()

@@ -39,6 +39,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.IntState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -50,6 +51,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -60,7 +62,9 @@ import androidx.compose.ui.graphics.drawscope.inset
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalAccessibilityManager
@@ -82,6 +86,7 @@ import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.offset
 import androidx.compose.ui.unit.round
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
@@ -102,29 +107,38 @@ internal fun scrolledUp(index: Int, offset: Int, threshold: Int) = index > 1 || 
 /**
  * A conversation, newest at the bottom. [end] is always there as the first item, so a message that arrives while the owner is
  * at the bottom shows by itself, and one that arrives while they read further up moves nothing; [newestReply] then marks the way back.
+ * Nor does what comes and goes above the message box: the list runs on under it, with the [covered] pixels left free at the end.
  */
 @Composable
 internal fun ChatList(
-    state: LazyListState, newestReply: String?, empty: Boolean, modifier: Modifier,
+    state: LazyListState, covered: IntState, newestReply: String?, empty: Boolean, modifier: Modifier,
     end: @Composable () -> Unit, content: LazyListScope.() -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     val threshold = with(LocalDensity.current) { 48.dp.roundToPx() }
     val away by remember(state, threshold) {
-        derivedStateOf { scrolledUp(state.firstVisibleItemIndex, state.firstVisibleItemScrollOffset, threshold) }
+        derivedStateOf { scrolledUp(state.firstVisibleItemIndex, state.firstVisibleItemScrollOffset + covered.intValue, threshold) }
     }
     // Between a small screen's header and keyboard there may be no place left for the button.
-    val room by remember(state, threshold) { derivedStateOf { state.layoutInfo.viewportSize.height > 2 * threshold } }
+    val room by remember(state, threshold) { derivedStateOf { state.layoutInfo.viewportSize.height - covered.intValue > 2 * threshold } }
     var seen by remember { mutableStateOf(newestReply) }
     LaunchedEffect(away, newestReply) { if (!away) seen = newestReply }
     val background = MaterialTheme.colorScheme.background
-    Box(modifier) {
+    Box(modifier.clipToBounds()) {
         if (empty) Text("メッセージはまだありません", Modifier.align(Alignment.Center))
         LazyColumn(
-            Modifier.fillMaxSize(), state, reverseLayout = true,
+            Modifier.fillMaxSize().layout { list, seen ->
+                val whole = list.measure(seen.offset(vertical = covered.intValue))
+                layout(seen.maxWidth, seen.maxHeight) { whole.place(0, 0) }
+            }, state, reverseLayout = true,
             contentPadding = PaddingValues(start = OrcaInset, end = OrcaInset, bottom = 4.dp),
         ) {
-            item("end") { Column(Modifier.fillMaxWidth()) { end() } }
+            item("end") {
+                Column(Modifier.fillMaxWidth()) {
+                    end()
+                    Layout { _, _ -> layout(0, covered.intValue) {} }
+                }
+            }
             content()
         }
         if (state.canScrollBackward) Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(24.dp)
