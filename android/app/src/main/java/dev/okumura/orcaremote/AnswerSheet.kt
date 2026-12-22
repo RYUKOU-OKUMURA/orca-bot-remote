@@ -723,8 +723,10 @@ private fun QuestionPage(
 @Composable
 private fun PageHead(sheet: AnswerSheetModel, page: AnswerPage, avatar: String?) {
     val quiet = MaterialTheme.colorScheme.onSurfaceVariant
+    val chat = sheet.chatId(page.item) != null
     Row(
-        Modifier.fillMaxWidth().padding(start = OrcaInset, end = 4.dp).heightIn(min = 56.dp),
+        // The button brings the rest of its own margin.
+        Modifier.fillMaxWidth().padding(start = OrcaInset, end = if (chat) 4.dp else OrcaInset).heightIn(min = 56.dp),
         horizontalArrangement = Arrangement.spacedBy(OrcaGap), verticalAlignment = Alignment.CenterVertically,
     ) {
         BotFace(page.item.bot, avatar)
@@ -737,7 +739,7 @@ private fun PageHead(sheet: AnswerSheetModel, page: AnswerPage, avatar: String?)
             Modifier.clearAndSetSemantics { contentDescription = "${sheet.total}件のうち${sheet.number(page.item)}件目" },
             color = quiet, style = MaterialTheme.typography.bodyMedium,
         )
-        if (sheet.chatId(page.item) != null) IconButton({ sheet.openChat(page.item) }) {
+        if (chat) IconButton({ sheet.openChat(page.item) }) {
             OrcaIcon(R.drawable.ic_chat, "このチャットを開く", Modifier.size(24.dp))
         }
     }
