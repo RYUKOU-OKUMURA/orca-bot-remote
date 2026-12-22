@@ -180,3 +180,32 @@ internal fun ChatOptions?.chipMenus(): List<Pair<String, OptionDescriptor>> =
 
 /** The value to send for a pick, or null when it is already current. */
 internal fun OptionDescriptor.switchTarget(value: String?): String? = value?.takeIf { it != current }
+
+/** Switches an open chat's model or effort by itself: the draft, attachments and skills stay, unlike with the slash command. */
+internal class OptionSwitch(private val commands: ScreenModel<ChatCommands>, private val run: suspend (name: String, value: String) -> Unit) {
+    /** Just tapped, and shown as chosen until the server's own list says so. */
+    var picked by mutableStateOf<Pair<String, String>?>(null)
+        private set
+    /** The change is on its way; until it ends nothing else goes to the chat. */
+    var switching by mutableStateOf(false)
+        private set
+    /** Also not while the list reloads: its efforts may still belong to the previous model. */
+    val ready get() = !switching && !commands.loading
+
+    suspend fun start(name: String, value: String, failed: (ApiError) -> Unit) {
+        if (!ready) return
+        switching = true
+        picked = name to value
+        try {
+            run(name, value)
+        } catch (failure: ApiFailure) {
+            picked = null
+            failed(failure.error)
+        } finally {
+            switching = false
+        }
+        // Also after a failure: the switch may have landed even when the reply was lost.
+        commands.load(afterCurrent = true)
+        picked = null
+    }
+}

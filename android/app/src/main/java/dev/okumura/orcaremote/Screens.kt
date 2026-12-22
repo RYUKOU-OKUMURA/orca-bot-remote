@@ -58,7 +58,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -87,7 +86,6 @@ import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.conflate
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 /** A narrow screen with large text has no room for both the face and the name. */
@@ -760,37 +758,24 @@ internal fun ConversationScreen(
     val asksCommand = slashQuery(sender.draft) != null
     LaunchedEffect(asksCommand) { if (asksCommand && ready && catalog == null) commands.refresh() }
     var adding by rememberSaveable { mutableStateOf(false) }
-    // The model or effort just tapped, shown as chosen until the server's own list says so.
-    var picked by remember { mutableStateOf<Pair<String, String>?>(null) }
-    // Switches without touching the draft, attachments or skills; the slash command path rewrites the draft.
+    val options = remember(commands) { OptionSwitch(commands) { name, value -> api.runCommand(bot, chatId, name, value) } }
     fun switch(name: String, value: String) {
-        picked = name to value
         chat.notice = null
         scope.launch {
-            try {
-                // While the list reloads, its efforts may still belong to the previous model.
-                snapshotFlow { commands.loading }.first { !it }
-                val option = commands.data?.options.chipMenus().firstOrNull { it.first == name }?.second
-                if (option == null || option.choices.none { it.value == value }) throw ApiFailure(ApiError.BAD_REQUEST)
-                api.runCommand(bot, chatId, name, value)
-            } catch (failure: ApiFailure) {
-                picked = null
-                chat.notice = (if (name == "model") "モデル" else "推論の強さ") + "を変更できませんでした: " + when (failure.error) {
+            options.start(name, value) { error ->
+                chat.notice = (if (name == "model") "モデル" else "推論の強さ") + "を変更できませんでした: " + when (error) {
                     ApiError.CONFLICT -> "このチャットは閉じています"
                     ApiError.BAD_REQUEST -> "選択肢を選び直してください"
                     ApiError.UNKNOWN_RESULT -> "変わったか確認できません。選択中の表示で確かめてください"
-                    else -> failure.error.text
+                    else -> error.text
                 }
             }
-            // Also after a failure: the switch may have landed even when the reply was lost.
-            commands.load(afterCurrent = true)
-            picked = null
         }
     }
     val editable = !sender.sending && sender.result == null && !chat.reading
     val choose = rememberAttachmentChooser(chat, editable)
     if (adding) AddSheet(
-        catalog?.options, picked, enabled = picked == null && editable && !sender.deliveryUncertain,
+        catalog?.options, options.picked, enabled = options.ready && editable && !sender.deliveryUncertain,
         error = chat.notice ?: "モデルと推論の強さを読み取れませんでした".takeIf { commands.error != null },
         choose.images, choose.files, ::switch,
     ) {
@@ -898,7 +883,7 @@ internal fun ConversationScreen(
                 waiting = groups[StripGroup.WAITING],
             )
             ConversationInput(
-                sender, catalog, ready, busy = picked != null, slot, retry.busy,
+                sender, catalog, ready, busy = options.switching, slot, retry.busy,
                 act = {
                     when (it) {
                         SlotAction.RETRY -> retry.run()

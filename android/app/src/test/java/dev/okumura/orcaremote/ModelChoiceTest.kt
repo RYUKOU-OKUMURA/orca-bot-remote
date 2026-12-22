@@ -1,9 +1,15 @@
 package dev.okumura.orcaremote
 
 import androidx.lifecycle.SavedStateHandle
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.*
 import org.junit.Test
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class ModelChoiceTest {
     private val options = apiJson.decodeFromString<BotOptions>("""{"models":[
         {"id":"opus","label":"Opus","isDefault":true,"efforts":[{"value":"high","label":"高"},{"value":"low","label":"低"}]},
@@ -96,5 +102,50 @@ class ModelChoiceTest {
         assertNull(effort.switchTarget("high"))
         assertNull(effort.switchTarget(null))
         assertEquals("low", effort.switchTarget("low"))
+    }
+
+    @Test fun aFailedSwitchLetsAMessageGoButNoOtherSwitchUntilTheListIsReadAgain() = runTest {
+        val lists = Channel<ChatCommands>(Channel.UNLIMITED)
+        val replies = Channel<ApiError?>(Channel.UNLIMITED)
+        val sent = mutableListOf<String>()
+        val failures = mutableListOf<ApiError>()
+        val list = ChatCommands(emptyList(), emptyList())
+        val switch = OptionSwitch(ScreenModel { lists.receive() }) { _, value ->
+            sent += value
+            replies.receive()?.let { throw ApiFailure(it) }
+        }
+        fun pick(value: String) {
+            launch { switch.start("model", value, failures::add) }
+            runCurrent()
+        }
+
+        pick("opus")
+        assertEquals("model" to "opus", switch.picked)
+        assertTrue(switch.switching)
+        replies.trySend(ApiError.UNKNOWN_RESULT)
+        runCurrent()
+        assertEquals(listOf(ApiError.UNKNOWN_RESULT), failures)
+        assertNull(switch.picked)
+        assertFalse(switch.switching)
+        assertFalse(switch.ready)
+        pick("sonnet") // The list has not come back yet.
+        assertEquals(listOf("opus"), sent)
+
+        lists.trySend(list)
+        runCurrent()
+        assertTrue(switch.ready)
+        pick("sonnet")
+        pick("haiku") // Before the first of them ended.
+        assertEquals(listOf("opus", "sonnet"), sent)
+        assertEquals("model" to "sonnet", switch.picked)
+        assertTrue(switch.switching)
+        replies.trySend(null)
+        runCurrent()
+        assertFalse(switch.switching)
+        assertEquals("model" to "sonnet", switch.picked)
+        lists.trySend(list)
+        runCurrent()
+        assertNull(switch.picked)
+        assertTrue(switch.ready)
     }
 }
