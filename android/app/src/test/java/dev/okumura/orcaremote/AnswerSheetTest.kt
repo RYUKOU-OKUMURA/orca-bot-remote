@@ -241,6 +241,32 @@ class AnswerSheetTest {
     }
 
     @Test
+    fun questionThatOnlyTheListCanNameWaitsForTheList() = runTest(dispatcher) {
+        // The server cannot read the question; an older one names none at all.
+        for (id in listOf("c1", null)) {
+            put(c, id)
+            if (id != null) details[c] = details.getValue(c).copy(question = null)
+            val sheet = sheet().opened(c)
+            sheet.write(AnswerPage(c), "いいよ")
+            sheet.close()
+            listGate = CompletableDeferred()
+            sheet.open(c)
+            backgroundScope.launch { sheet.load() }
+            assertNull(sheet.card(c)?.detail)
+            sheet.answer(AnswerPage(c), "いいよ", 5_000)
+            assertNull(sheet.outbox.shown)
+            listGate.complete(Unit)
+            // It is the question that the owner was writing for.
+            assertEquals("いいよ", sheet.draft(AnswerPage(c)))
+            assertNull(sheet.notice)
+            sheet.answer(AnswerPage(c), "いいよ", 5_000)
+            pass(5_000)
+            assertEquals(id, posted.last().questionId)
+        }
+        assertEquals(2, posted.size)
+    }
+
+    @Test
     fun pressOnAQuestionThatWasJustReplacedAnswersNothing() = runTest(dispatcher) {
         three()
         val sheet = sheet().opened(b)
@@ -799,6 +825,20 @@ class AnswerSheetTest {
         assertNull(sheet.card(a)?.error)
         sheet.answer(AnswerPage(a), "はい", 5_000)
         assertEquals("a1", sheet.outbox.shown?.answer?.questionId)
+    }
+
+    @Test
+    fun questionThatOnlyTheListCanNameTellsThatTheListIsMissing() = runTest(dispatcher) {
+        put(c, "c1")
+        details[c] = details.getValue(c).copy(question = null)
+        listFailing = ApiError.CONNECTION
+        val sheet = sheet().opened(c)
+        assertEquals(ApiError.CONNECTION, sheet.failure(c))
+        listFailing = null
+        sheet.readAgain(c)
+        assertNull(sheet.failure(c))
+        sheet.answer(AnswerPage(c), "いいよ", 5_000)
+        assertEquals("c1", sheet.outbox.shown?.answer?.questionId)
     }
 
     @Test

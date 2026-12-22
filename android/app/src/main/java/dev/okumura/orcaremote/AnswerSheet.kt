@@ -216,6 +216,9 @@ internal class AnswerSheetModel(
     val total get() = order.size
     fun number(item: ItemRef) = order.indexOf(item) + 1
     fun card(item: ItemRef): Card? = cards[item]
+
+    /** Why the page of [item] shows no question. One that only the list can name shows what became of the list. */
+    fun failure(item: ItemRef) = cards[item]?.error ?: listError.takeIf { loading && item !in cards }
     fun title(item: ItemRef) = cards[item]?.detail?.title ?: listed?.get(item)?.title.orEmpty()
     fun chatId(item: ItemRef) = cards[item]?.detail?.chatId ?: listed?.get(item)?.chatId
     fun questions(item: ItemRef) = (cards[item]?.detail?.question?.questions?.size ?: 0).coerceAtLeast(1)
@@ -355,6 +358,11 @@ internal class AnswerSheetModel(
                 Card(error = failure.error)
             }
             if (card.detail != null && card.detail.status != "needs_you" || card.error == ApiError.NOT_FOUND) return@launch gone(item)
+            // Without its name, an answer could reach another question. The list may still name it, and has it read again then.
+            if (card.detail != null && card.questionId == null && loading) {
+                cards = cards - item
+                return@launch
+            }
             if (card.detail != null && linked == item) linked = null
             val changed = card.detail != null && fit(item, card.questionId)
             cards = cards + (item to card)
@@ -696,7 +704,7 @@ private fun QuestionPage(
         }
     }
     val card = sheet.card(page.item)
-    val error = card?.error
+    val error = sheet.failure(page.item)
     val retry = rememberRetry(error) { sheet.readAgain(page.item) }
     // None for a page that its item no longer has, until the sheet has left it.
     val detail = card?.detail?.takeIf { page.question < sheet.questions(page.item) }
