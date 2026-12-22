@@ -41,13 +41,16 @@ class ConversationLayoutTest {
         // Over the keyboard a message's own bubble says it; a command has none.
         assertEquals(listOf(unknown), lines(dockSlot(true, uncertain = true)))
         assertEquals(listOf(unknown), lines(dockSlot(false, uncertain = true, bubble = true)))
-        assertNull(dockSlot(true, uncertain = true, bubble = true, loadError = ApiError.ORCA))
+        assertNull(dockSlot(true, uncertain = true, bubble = true))
     }
 
     @Test
     fun anOldConversationIsNamedWhereTheOwnerDecidesByIt() {
         assertEquals(listOf(unknown, old(SlotAction.RETRY)), lines(dockSlot(false, uncertain = true, loadError = ApiError.ORCA)))
         assertEquals(listOf(unknown, old(SlotAction.SETTINGS)), lines(dockSlot(false, uncertain = true, loadError = ApiError.UNAUTHORIZED)))
+        // The bubble that stands in for the first line over the keyboard says nothing about this one.
+        assertEquals(listOf(old(SlotAction.RETRY)), lines(dockSlot(true, uncertain = true, bubble = true, loadError = ApiError.ORCA)))
+        assertEquals(listOf(old(SlotAction.SETTINGS)), lines(dockSlot(true, uncertain = true, bubble = true, loadError = ApiError.UNAUTHORIZED)))
         // Beside a group's panel, which itself says what stops the sending.
         for (keyboard in listOf(false, true)) {
             assertEquals(listOf(old(SlotAction.RETRY)), lines(dockSlot(keyboard, stopped = true, loadError = ApiError.NOT_FOUND)))

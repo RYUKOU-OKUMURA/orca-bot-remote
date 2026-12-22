@@ -98,8 +98,8 @@ internal sealed interface DockSlot {
 /**
  * What to say there: what went wrong, then news, then what waits for the owner's answer; null for none of them.
  * [uncertain]: what became of the last message or command is unknown, which stops the next one. It always shows, with the way
- * out of it; only over the keyboard it leaves that to the message's own [bubble]. [stopped]: a group shows what stops sending in
- * a panel of its own, and these lines go with it.
+ * out of it; only over the keyboard it leaves that to the message's own [bubble], which cannot tell that the conversation is old.
+ * [stopped]: a group shows what stops sending in a panel of its own, and these lines go with it.
  */
 internal fun dockSlot(
     keyboard: Boolean,
@@ -124,7 +124,7 @@ internal fun dockSlot(
             SlotAction.MARK_SENT,
         ))
         // The owner decides by what the conversation shows, so an old one must not pass for the latest.
-        if ((unknown || stopped) && loadError != null) {
+        if ((uncertain || stopped) && loadError != null) {
             add(SlotLine("会話を更新できていません", if (wrongToken) SlotAction.SETTINGS else SlotAction.RETRY))
         } else if (unknown && wrongToken) add(SlotLine(ApiError.UNAUTHORIZED.text, SlotAction.SETTINGS))
     }
