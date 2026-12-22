@@ -127,7 +127,7 @@ class RefreshRegressionTest {
         val meta = ChatMetaStore(emptyMap()) { _, _ -> writes++ }
         val markedByEveryRead = ChatMetaStore(emptyMap()) { _, _ -> }
         val shown = MutableStateFlow<ConversationSnapshot?>(null)
-        backgroundScope.launch { owner.lifecycle.keepRead(shown) { meta.markRead("B", "c", it) } }
+        backgroundScope.launch { owner.lifecycle.keepRead(shown, meta, "B", "c") }
         fun writesAfter(change: () -> Unit): Int {
             writes = 0
             change()
@@ -153,6 +153,27 @@ class RefreshRegressionTest {
             assertEquals("$at", List(2) { at > 80 }, markedByEveryRead.unreadAt(at))
             assertEquals("$at", List(2) { at > 80 }, meta.unreadAt(at))
         }
+    }
+
+    @Test fun leavingAConversationKeepsAReplyItNeverShowedUnread() = onMain {
+        val owner = Owner().apply { lifecycle.currentState = Lifecycle.State.RESUMED }
+        val meta = ChatMetaStore(emptyMap()) { _, _ -> }
+        fun listed(at: Long) = Chat("c", home = true, lastActivityAt = at).also { meta.observeChats("B", listOf(it)) }
+        listed(10)
+        val shown = MutableStateFlow<ConversationSnapshot?>(ConversationSnapshot(Messages(entries = emptyList()), 20))
+        backgroundScope.launch { owner.lifecycle.keepRead(shown, meta, "B", "c") }
+        runCurrent()
+        val reply = listed(30)
+        owner.lifecycle.currentState = Lifecycle.State.STARTED
+        runCurrent()
+        assertTrue(meta.unread("B", reply))
+        assertTrue(meta.unread(Bot("1", "B", lastActivityAt = 30)))
+
+        // Once shown it is read, even when the phone's clock is behind the server's.
+        shown.value = ConversationSnapshot(Messages(entries = listOf(Entry.Message("assistant", "返事"))), 29)
+        owner.lifecycle.currentState = Lifecycle.State.RESUMED
+        runCurrent()
+        assertFalse(meta.unread("B", reply))
     }
 
     @Test fun boardRefreshesWhenLeavingOrDisposingExactlyOnce() {

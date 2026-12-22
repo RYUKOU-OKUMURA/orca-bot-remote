@@ -695,19 +695,20 @@ internal fun NewChatScreen(
 internal data class ConversationSnapshot(val messages: Messages, val requestedAt: Long)
 
 /**
- * Tells [mark] up to when the conversation in front of the owner is read: when what it shows changed, and once more on leaving,
- * for the reads since then that brought nothing new. Marks are stored, so not after every read.
+ * Tells [meta] up to when the conversation in front of the owner is read: when what it shows changed, and once more on leaving,
+ * for the reads since then that brought nothing new. Marks are stored, so not after every read. By the time of leaving a list may
+ * know of a reply that was never shown here, which stays unread.
  */
-internal suspend fun Lifecycle.keepRead(shown: Flow<ConversationSnapshot?>, mark: (at: Long) -> Unit) =
+internal suspend fun Lifecycle.keepRead(shown: Flow<ConversationSnapshot?>, meta: ChatMetaStore, bot: String, id: String) =
     repeatOnLifecycle(Lifecycle.State.RESUMED) {
         var last: ConversationSnapshot? = null
         try {
             shown.filterNotNull().collect {
-                if (it.messages != last?.messages) mark(it.requestedAt)
+                if (it.messages != last?.messages) meta.markRead(bot, id, it.requestedAt)
                 last = it
             }
         } finally {
-            last?.let { mark(it.requestedAt) }
+            last?.let { meta.markReadUntil(bot, id, it.requestedAt) }
         }
     }
 
@@ -745,7 +746,7 @@ internal fun ConversationScreen(
         ConversationSnapshot(sender.loadHistory { api.messages(bot, chatId) }, requestedAt)
     }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    LaunchedEffect(model, lifecycle) { lifecycle.keepRead(snapshotFlow { model.data }) { meta.markRead(bot, chatId, it) } }
+    LaunchedEffect(model, lifecycle) { lifecycle.keepRead(snapshotFlow { model.data }, meta, bot, chatId) }
     // Also after the history was shown once: the chat may have been deleted since.
     LaunchedEffect(model.error) { if (model.error == ApiError.NOT_FOUND) historyNotFound() }
     val messages = model.data?.messages

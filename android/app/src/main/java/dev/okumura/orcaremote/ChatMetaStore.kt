@@ -70,10 +70,14 @@ internal class ChatMetaStore(
         save(bot, old.copy(initialized = true, readAt = baseline, read = read, activity = activity, archived = archived))
     }
 
-    fun markRead(bot: String, id: String, at: Long = System.currentTimeMillis()) {
+    /** Up to [at], and whatever a list knows of the chat by now. */
+    fun markRead(bot: String, id: String, at: Long = System.currentTimeMillis()) =
+        markReadUntil(bot, id, maxOf(at, meta(bot).activity[id] ?: 0))
+
+    /** Up to [at] and no further: what only a list knows of stays unread. */
+    fun markReadUntil(bot: String, id: String, at: Long) {
         val old = meta(bot)
-        val time = maxOf(at, old.activity[id] ?: 0, old.read[id] ?: 0)
-        save(bot, old.copy(read = old.read + (id to time)))
+        save(bot, old.copy(read = old.read + (id to maxOf(at, old.read[id] ?: 0))))
     }
 
     fun markNotificationRead(bot: String, id: String, activityAt: Long) {
