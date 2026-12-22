@@ -176,7 +176,9 @@ private fun TopRows(mark: BotMark, avatar: (String) -> String?, rows: List<TopRo
         Modifier.fillMaxWidth().clickable(role = Role.Button) { all = !all }.heightIn(min = 52.dp).padding(start = 52.dp, end = 12.dp),
         Arrangement.spacedBy(6.dp), Alignment.CenterVertically,
     ) {
-        Text(if (all) "たたむ" else "ほか ${rows.size - ShownRows}件", color = MaterialTheme.colorScheme.onSurfaceVariant, style = type.bodyMedium)
+        val label = if (all) "たたむ" else "ほか ${rows.size - ShownRows}件"
+        // Read out, the same words of the other card would sound the same.
+        Text(label, Modifier.semantics { contentDescription = "${mark.label}、$label" }, color = MaterialTheme.colorScheme.onSurfaceVariant, style = type.bodyMedium)
         OrcaIcon(R.drawable.ic_expanded, modifier = Modifier.size(18.dp).rotate(if (all) 180f else 0f))
     }
 }
