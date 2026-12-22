@@ -734,14 +734,8 @@ internal fun ConversationScreen(
     // Also after the history was shown once: the chat may have been deleted since.
     LaunchedEffect(model.error) { if (model.error == ApiError.NOT_FOUND) historyNotFound() }
     val messages = snapshot?.messages
-    val every = rereadEvery(model.error, messages?.working == true)
-    LaunchedEffect(lifecycle, model, every) {
-        if (every != null) lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            while (true) {
-                delay(every)
-                model.load()
-            }
-        }
+    LaunchedEffect(lifecycle, model) {
+        lifecycle.reread({ rereadEvery(model.error, model.data?.messages?.working == true) }, { sender.sending }) { model.load() }
     }
     val retry = rememberRetry(model.error) { model.load(afterCurrent = true) }
     val ready = messages != null

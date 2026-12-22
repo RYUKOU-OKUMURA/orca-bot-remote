@@ -46,7 +46,6 @@ import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import java.util.UUID
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 
@@ -380,16 +379,7 @@ internal fun GroupScreen(api: OrcaApi, meta: ChatMetaStore, groupId: String, nam
     }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(chat, lifecycle) { lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { chat.load() } }
-    val every = rereadEvery(chat.loadError)
-    LaunchedEffect(chat, lifecycle, every) {
-        if (every != null) lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            while (true) {
-                delay(every)
-                // The read that follows a send would only have to wait for this one.
-                if (!chat.sending) chat.load(quiet = true)
-            }
-        }
-    }
+    LaunchedEffect(chat, lifecycle) { lifecycle.reread({ rereadEvery(chat.loadError) }, { chat.sending }) { chat.load(quiet = true) } }
     val retry = rememberRetry(chat.loadError) { chat.load(afterCurrent = true) }
     val listState = rememberLazyListState()
     val covered = remember { mutableIntStateOf(0) }

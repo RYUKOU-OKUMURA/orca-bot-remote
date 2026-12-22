@@ -3,11 +3,16 @@ package dev.okumura.orcaremote
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.serialization.Serializable
@@ -205,13 +210,27 @@ internal fun canSubmit(deliveryUncertain: Boolean, resendConfirmed: Boolean): Bo
     deliveryUncertain == resendConfirmed
 
 /**
- * How often an open conversation is read again, or null when another read cannot help. Nothing else may tell that it changed:
+ * How often what is on screen is read again, or null when another read cannot help. Nothing else may tell that it changed:
  * the event stream runs only with notifications on, can be cut off for a minute, and does not know group chats.
  */
-internal fun rereadEvery(error: ApiError?, working: Boolean = false): Long? = when (error) {
-    null, ApiError.ORCA, ApiError.TIMEOUT, ApiError.CONNECTION -> if (working) 5_000 else 10_000
+internal fun rereadEvery(error: ApiError?, working: Boolean = false, usual: Long = 10_000): Long? = when (error) {
+    null, ApiError.ORCA, ApiError.TIMEOUT, ApiError.CONNECTION -> if (working) 5_000 else usual
     else -> null
 }
+
+/**
+ * Reads again and again while the screen shows, [every] so often; null for that stops it until it changes. Never while
+ * [sending]: the read that follows a send would only have to wait for this one.
+ */
+internal suspend fun Lifecycle.reread(every: () -> Long?, sending: () -> Boolean = { false }, read: suspend () -> Unit) =
+    repeatOnLifecycle(Lifecycle.State.STARTED) {
+        snapshotFlow(every).collectLatest { pause ->
+            while (pause != null) {
+                delay(pause)
+                if (!sending()) read()
+            }
+        }
+    }
 
 internal val Messages.working: Boolean get() = state == "working" || state == "running" || activeWorkers.isNotEmpty()
 
