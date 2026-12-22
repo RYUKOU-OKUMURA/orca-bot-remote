@@ -188,7 +188,7 @@ internal class AnswerSheetModel(
     var listError by mutableStateOf<ApiError?>(null)
         private set
 
-    /** Opened by a link, which does not know whether its item waits. */
+    /** Opened by a link, or by something else that does not know whether its item still waits. */
     private var linked: ItemRef? = null
 
     /** What the owner has to know before they answer the page in front, or what stopped them. */
@@ -253,16 +253,22 @@ internal class AnswerSheetModel(
         } else if (open && reads == null) begin(place?.item, link = false)
     }
 
-    /** Opens at [item], or at the first one that waits. */
-    fun open(item: ItemRef? = null, link: Boolean = false) {
+    /** Opens at [item], or at the first one that waits. [questionId] is what [item] asked where it was pressed, if that is known there. */
+    fun open(item: ItemRef? = null, questionId: String? = null, link: Boolean = false) =
         // An answer on its way has left the list, whatever still points at its item.
-        val wanted = item?.takeUnless { outbox.hides(it, null, now()) }
+        lead(item?.takeUnless { outbox.hides(it, questionId, now()) }, link)
+
+    /** Opens at a [row] of the bot list, whose item may wait no more by now. */
+    fun open(row: PendingItem) = open(ItemRef(row.bot, row.number), row.questionId, link = true)
+
+    /** Leads to [item] itself, also while an earlier answer to it would still hide it. */
+    private fun lead(item: ItemRef?, link: Boolean = false) {
         notice = null
-        if (!open) begin(wanted, link)
-        else if (wanted != null) {
-            if (wanted !in order) order = order + wanted
-            linked = wanted.takeIf { link && cards[it]?.detail == null }
-            go(AnswerPage(wanted, firstOpen(wanted)))
+        if (!open) begin(item, link)
+        else if (item != null) {
+            if (item !in order) order = order + item
+            linked = item.takeIf { link && cards[it]?.detail == null }
+            go(AnswerPage(item, firstOpen(item)))
         }
     }
 
@@ -480,7 +486,7 @@ internal class AnswerSheetModel(
 
     /** Back to the question whose answer completed the item. */
     fun undo(entry: Outgoing) {
-        outbox.undo(entry)?.let { open(it.item) }
+        outbox.undo(entry)?.let { lead(it.item) }
     }
 
     /** What its line says is behind the owner once they look at the item. */
@@ -488,7 +494,7 @@ internal class AnswerSheetModel(
         if (outbox.current(entry) == null) return
         outbox.drop(entry)
         outbox.noticeShown(entry)
-        open(entry.answer.item)
+        lead(entry.answer.item)
     }
 
     /** The one to look at once [item] is done with: what follows it, else the first that was passed over. */

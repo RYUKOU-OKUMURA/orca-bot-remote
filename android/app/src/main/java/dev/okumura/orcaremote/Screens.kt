@@ -926,7 +926,7 @@ internal fun conversationSendError(error: ApiError) = when (error) {
     else -> error.text
 }
 
-/** An item to read about. One that waits for the owner is answered in the [answer] sheet. */
+/** An item to read about. One that waits for the owner is answered in the sheet: [answer] gets the ID of the question it asks here. */
 @Composable
 internal fun ItemScreen(
     api: OrcaApi,
@@ -935,7 +935,7 @@ internal fun ItemScreen(
     back: () -> Unit,
     settings: () -> Unit,
     openChat: (String, String, String) -> Unit,
-    answer: () -> Unit,
+    answer: (String?) -> Unit,
 ) {
     val model = liveScreenModel(api, ScreenUpdates.ITEMS) { api.item(bot, number) }
     val item = model.data
@@ -948,7 +948,7 @@ internal fun ItemScreen(
                 Text(bot, color = MaterialTheme.colorScheme.tertiary, style = MaterialTheme.typography.labelLarge)
                 Text(item.title, style = MaterialTheme.typography.headlineSmall)
                 item.result?.let { Text(it, style = MaterialTheme.typography.bodyLarge) }
-                if (item.status == "needs_you") OrcaButton(answer, Modifier.fillMaxWidth()) { Text("答える") }
+                if (item.status == "needs_you") OrcaButton({ answer(item.question?.eventId) }, Modifier.fillMaxWidth()) { Text("答える") }
                 item.chatId?.let { chatId ->
                     OrcaTextButton(onClick = { openChat(item.bot, chatId, item.title) }, flush = true) { Text("このチャットを開く") }
                 }

@@ -798,6 +798,65 @@ class AnswerSheetTest {
         assertFalse(sheet.loading)
     }
 
+    /** What the top of the bot list shows of [items]. */
+    private fun AnswerSheetModel.top(items: List<PendingItem>) =
+        requireNotNull(outbox.homeWaiting(items, dispatcher.scheduler.currentTime, failed = false, counted = null)).items
+
+    /** [c] has its answer, and asks something else at once. */
+    private suspend fun AnswerSheetModel.askedAnew() {
+        three()
+        opened(c)
+        answer(AnswerPage(c), "送る", 5_000)
+        close()
+        pass(5_000)
+        put(c, "c2", ask("何日にする？", "金曜", "月曜"))
+        pass(1_000)
+    }
+
+    @Test
+    fun itemThatAsksAnewRightAfterItsAnswerIsTheOneThatOpens() = runTest(dispatcher) {
+        // From the top of the bot list, and from its own screen.
+        for (press in listOf<AnswerSheetModel.() -> Unit>({ open(top(waiting).last()) }, { open(c, "c2") })) {
+            val sheet = sheet().apply { askedAnew() }
+            sheet.press()
+            sheet.load()
+            assertEquals(AnswerPage(c), sheet.place)
+            assertEquals("何日にする？", sheet.card(c)?.detail?.question?.questions?.single()?.prompt)
+            assertNull(sheet.exit)
+        }
+    }
+
+    @Test
+    fun answerToWhatAnItemAsksAnewLeadsBackToItWhenTakenBackOrNotSent() = runTest(dispatcher) {
+        for (sent in listOf(false, true)) {
+            refused = null
+            val sheet = sheet().apply { askedAnew() }
+            sheet.open(c, "c2")
+            sheet.load()
+            refused = ApiError.CONNECTION
+            sheet.answer(AnswerPage(c), "金曜", if (sent) 1_000 else 5_000)
+            sheet.close()
+            pass(1_000)
+            val line = requireNotNull(sheet.outbox.shown)
+            assertEquals(if (sent) OutState.FAILED else OutState.HELD, line.state)
+            if (sent) sheet.show(line) else sheet.undo(line)
+            sheet.load()
+            assertEquals(AnswerPage(c), sheet.place)
+        }
+    }
+
+    @Test
+    fun rowOfAnOldBotListWhoseItemWaitsNoMoreGivesWayToTheItemsScreen() = runTest(dispatcher) {
+        three()
+        val old = waiting.toList()
+        close(b)
+        val sheet = sheet()
+        sheet.open(sheet.top(old)[1])
+        sheet.load()
+        assertEquals(SheetExit.Item(b), sheet.exit)
+        assertFalse(sheet.open)
+    }
+
     @Test
     fun linkToAnItemJustAnsweredOpensTheOthers() = runTest(dispatcher) {
         three()

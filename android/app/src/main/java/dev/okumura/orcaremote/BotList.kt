@@ -118,7 +118,7 @@ private const val ShownRows = 3
  * row in front where it is, so what came in above that one, or grew from no height at all, would stay out of sight.
  */
 @Composable
-internal fun HomeTop(waiting: HomeWaiting?, bots: List<Bot>, avatar: (String) -> String?, openItem: (ItemRef) -> Unit, openBot: (String) -> Unit) =
+internal fun HomeTop(waiting: HomeWaiting?, bots: List<Bot>, avatar: (String) -> String?, openItem: (PendingItem) -> Unit, openBot: (String) -> Unit) =
     Box(Modifier.fillMaxWidth().heightIn(min = 1.dp)) {
         val colors = MaterialTheme.colorScheme
         val card = MaterialTheme.shapes.large
@@ -129,8 +129,7 @@ internal fun HomeTop(waiting: HomeWaiting?, bots: List<Bot>, avatar: (String) ->
             Modifier.padding(8.dp).clip(card).then(if (items.isEmpty()) Modifier else Modifier.background(waitingTint)),
         ) {
             if (items.isNotEmpty()) TopRows(BotMark.WAITING, avatar, items.map { item ->
-                val ref = ItemRef(item.bot, item.number)
-                TopRow(ref, item.bot, item.title) { openItem(ref) }
+                TopRow(ItemRef(item.bot, item.number), item.bot, item.title) { openItem(item) }
             })
             if (working.isNotEmpty()) Box(Modifier.clip(card).background(colors.surface).border(1.dp, colors.outlineVariant, card)) {
                 TopRows(BotMark.WORKING, avatar, working.map { bot ->
