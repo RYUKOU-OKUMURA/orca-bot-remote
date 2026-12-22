@@ -29,9 +29,11 @@ class ConversationLayoutTest {
         for (keyboard in listOf(false, true)) for (notice in listOf(null, "使えません")) {
             for (sendError in listOf(null, ApiError.CONFLICT, ApiError.UNAUTHORIZED)) for (loadError in listOf(null, ApiError.ORCA, ApiError.UNAUTHORIZED)) {
                 val lines = lines(dockSlot(keyboard, notice, uncertain = true, sendError = sendError, loadError = loadError, news = "変更しました", waiting = waiting))
-                assertTrue(lines.last().text.endsWith(unknown.text))
-                assertEquals(SlotAction.MARK_SENT, lines.last().action)
-                assertEquals(notice != null, lines.first() == SlotLine("使えません", SlotAction.CLOSE))
+                assertEquals(notice, lines.first().text.takeIf { lines.first().action == SlotAction.CLOSE })
+                // Next to the top, where even a small screen has room for it.
+                val state = lines[if (notice == null) 0 else 1]
+                assertTrue(state.text.endsWith(unknown.text))
+                assertEquals(SlotAction.MARK_SENT, state.action)
                 assertEquals(loadError != null, lines.any { it.text == old(SlotAction.RETRY).text })
                 assertEquals(ApiError.UNAUTHORIZED in listOf(sendError, loadError), lines.any { it.action == SlotAction.SETTINGS })
             }
@@ -44,8 +46,8 @@ class ConversationLayoutTest {
 
     @Test
     fun anOldConversationIsNamedWhereTheOwnerDecidesByIt() {
-        assertEquals(listOf(old(SlotAction.RETRY), unknown), lines(dockSlot(false, uncertain = true, loadError = ApiError.ORCA)))
-        assertEquals(listOf(old(SlotAction.SETTINGS), unknown), lines(dockSlot(false, uncertain = true, loadError = ApiError.UNAUTHORIZED)))
+        assertEquals(listOf(unknown, old(SlotAction.RETRY)), lines(dockSlot(false, uncertain = true, loadError = ApiError.ORCA)))
+        assertEquals(listOf(unknown, old(SlotAction.SETTINGS)), lines(dockSlot(false, uncertain = true, loadError = ApiError.UNAUTHORIZED)))
         // Beside a group's panel, which itself says what stops the sending.
         for (keyboard in listOf(false, true)) {
             assertEquals(listOf(old(SlotAction.RETRY)), lines(dockSlot(keyboard, stopped = true, loadError = ApiError.NOT_FOUND)))
@@ -59,7 +61,7 @@ class ConversationLayoutTest {
     fun aRefusedResendSaysWhyAndThatTheFirstTryIsStillUnknown() {
         assertEquals(listOf(SlotLine("このチャットは閉じているため送れません\n" + unknown.text, SlotAction.MARK_SENT)),
             lines(dockSlot(false, uncertain = true, sendError = ApiError.CONFLICT)))
-        assertEquals(listOf(SlotLine(ApiError.UNAUTHORIZED.text, SlotAction.SETTINGS), unknown),
+        assertEquals(listOf(unknown, SlotLine(ApiError.UNAUTHORIZED.text, SlotAction.SETTINGS)),
             lines(dockSlot(false, uncertain = true, sendError = ApiError.UNAUTHORIZED)))
     }
 

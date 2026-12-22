@@ -117,16 +117,16 @@ internal fun dockSlot(
     val lines = buildList {
         // Over the keyboard too: it answers what was just typed or tapped, and nothing else says why nothing happened.
         if (notice != null) add(SlotLine(notice, SlotAction.CLOSE))
-        // The owner decides by what the conversation shows, so an old one must not pass for the latest.
-        if ((unknown || stopped) && loadError != null) {
-            add(SlotLine("会話を更新できていません", if (wrongToken) SlotAction.SETTINGS else SlotAction.RETRY))
-        } else if (unknown && wrongToken) add(SlotLine(ApiError.UNAUTHORIZED.text, SlotAction.SETTINGS))
-        // A resend that was refused leaves the first try as unknown as it was.
+        // A resend that was refused leaves the first try as unknown as it was. Above the next line, which a small screen may cut off.
         if (unknown) add(SlotLine(
             listOfNotNull(sendError?.takeIf { it != ApiError.UNAUTHORIZED }?.let(::conversationSendError), ApiError.UNKNOWN_RESULT.text)
                 .joinToString("\n"),
             SlotAction.MARK_SENT,
         ))
+        // The owner decides by what the conversation shows, so an old one must not pass for the latest.
+        if ((unknown || stopped) && loadError != null) {
+            add(SlotLine("会話を更新できていません", if (wrongToken) SlotAction.SETTINGS else SlotAction.RETRY))
+        } else if (unknown && wrongToken) add(SlotLine(ApiError.UNAUTHORIZED.text, SlotAction.SETTINGS))
     }
     return when {
         lines.isNotEmpty() -> DockSlot.Notice(lines)
@@ -187,9 +187,11 @@ internal fun SlotPanel(content: @Composable () -> Unit) = Column(
 @Composable
 internal fun SlotLines(notice: DockSlot.Notice, busy: Boolean, act: (SlotAction) -> Unit) = notice.lines.forEach { (text, action) ->
     FlowRow(
-        Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(OrcaGap, Alignment.End), itemVerticalAlignment = Alignment.CenterVertically,
+        Modifier.fillMaxWidth(), Arrangement.spacedBy(OrcaGap, Alignment.End),
+        // A button below brings its own space along; without this a small screen's keyboard cuts it off.
+        Arrangement.spacedBy((-8).dp), Alignment.CenterVertically,
     ) {
-        Box(Modifier.weight(1f).widthIn(min = 160.dp).heightIn(min = 48.dp).padding(vertical = 8.dp), Alignment.CenterStart) {
+        Box(Modifier.weight(1f).widthIn(min = 144.dp).heightIn(min = 48.dp).padding(vertical = 8.dp), Alignment.CenterStart) {
             Text(text, style = MaterialTheme.typography.bodyMedium)
         }
         if (action != null) SlotButton(action.label, !busy || action != SlotAction.RETRY) { act(action) }

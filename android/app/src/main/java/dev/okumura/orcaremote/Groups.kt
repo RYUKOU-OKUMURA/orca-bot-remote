@@ -461,8 +461,9 @@ internal fun GroupScreen(api: OrcaApi, meta: ChatMetaStore, groupId: String, nam
                 panel = if (!stopped) null else {
                     {
                         SlotPanel {
-                            // First, since nothing below can be decided by an old conversation.
-                            if (slot is DockSlot.Notice) SlotLines(slot, retry.busy, act)
+                            val lines = @Composable { if (slot is DockSlot.Notice) SlotLines(slot, retry.busy, act) }
+                            // The way out comes first: here often only a new read, below the two buttons of the operation.
+                            if (operation == null) lines()
                             when {
                                 operation != null && !chat.sending -> {
                                     // Why the same operation cannot go again, if it cannot; then only the owner's reading of the conversation ends it.
@@ -502,6 +503,7 @@ internal fun GroupScreen(api: OrcaApi, meta: ChatMetaStore, groupId: String, nam
                                 error != null -> PanelText(error.text)
                             }
                             if (error == ApiError.UNAUTHORIZED && loadError != error) PanelButtons { SlotButton("設定を開く", click = settings) }
+                            if (operation != null) lines()
                         }
                     }
                 },
