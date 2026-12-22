@@ -76,6 +76,7 @@ import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.getScrollViewportLength
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.semantics
@@ -131,12 +132,15 @@ internal fun ChatList(
     var seen by remember { mutableStateOf(newestReply) }
     LaunchedEffect(away, newestReply) { if (!away) seen = newestReply }
     val background = MaterialTheme.colorScheme.background
-    Box(modifier.clipToBounds()) {
+    Box(modifier) {
         if (empty) Text("メッセージはまだありません", Modifier.align(Alignment.Center))
         LazyColumn(
-            Modifier.fillMaxSize().layout { list, seen ->
-                val whole = list.measure(seen.offset(vertical = covered.intValue))
-                layout(seen.maxWidth, seen.maxHeight) { whole.place(0, 0) }
+            // A screen reader turns its pages by this height; with the covered part it would pass over what stands there.
+            Modifier.fillMaxSize().semantics {
+                getScrollViewportLength { (state.layoutInfo.viewportSize.height - covered.intValue).toFloat() }
+            }.clipToBounds().layout { list, visible ->
+                val whole = list.measure(visible.offset(vertical = covered.intValue))
+                layout(visible.maxWidth, visible.maxHeight) { whole.place(0, 0) }
             }, state, reverseLayout = true,
             contentPadding = PaddingValues(start = OrcaInset, end = OrcaInset, bottom = 4.dp),
         ) {

@@ -143,9 +143,13 @@ internal fun dockSlot(
 internal val SlotTuck = 24.dp
 private val SlotShape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
 
+/** The height of a [SlotLine] with three rows of text. */
+private val SlotLineMax = 88.dp
+
 /**
  * The message box with [slot] on top; [panel] takes its place. Neither ever pushes the box off a small screen.
- * [covered] is how many pixels of the conversation they stand on, for [ChatList].
+ * [covered] is how many pixels [ChatList] runs on under them: a line at most, as lines come and go by themselves. Under a whole
+ * panel, someone who scrolled up by its height would still count as being at the end.
  */
 @Composable
 internal fun ChatDock(
@@ -175,7 +179,7 @@ internal fun ChatDock(
         val tuck = SlotTuck.roundToPx()
         val line = above.firstOrNull()?.measure(constraints.copy(minHeight = 0, maxHeight = constraints.maxHeight - box.height + tuck))
         val shown = ((line?.height ?: 0) - tuck).coerceAtLeast(0)
-        covered.intValue = shown
+        covered.intValue = minOf(shown, SlotLineMax.roundToPx())
         layout(box.width, shown + box.height) {
             line?.place(0, 0)
             box.place(0, shown)
