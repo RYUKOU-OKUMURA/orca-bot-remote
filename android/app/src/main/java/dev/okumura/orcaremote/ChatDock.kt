@@ -74,6 +74,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
 internal enum class SlotAction(val label: String) {
@@ -182,14 +183,15 @@ internal fun ChatDock(
     }
 }
 
-/** The box above the message box. Whatever is in it scrolls when it is longer than this. */
+/** The box above the message box, showing [height] at most. Whatever is in it scrolls when it is longer than this. */
 @Composable
-internal fun Modifier.slotPanel() = fillMaxWidth().clip(SlotShape).background(MaterialTheme.colorScheme.surfaceContainer)
-    .heightIn(max = 220.dp + SlotTuck)
+internal fun Modifier.slotPanel(height: Dp = 220.dp) = fillMaxWidth().clip(SlotShape).background(MaterialTheme.colorScheme.surfaceContainer)
+    .heightIn(max = height + SlotTuck)
 
+/** Tall enough that even a small screen shows the way out whole, below everything the owner has to read first. */
 @Composable
 internal fun SlotPanel(content: @Composable () -> Unit) = Column(
-    Modifier.slotPanel().semantics { liveRegion = LiveRegionMode.Polite }.verticalScroll(rememberScrollState())
+    Modifier.slotPanel(256.dp).semantics { liveRegion = LiveRegionMode.Polite }.verticalScroll(rememberScrollState())
         .padding(start = 16.dp, end = 4.dp, bottom = SlotTuck),
 ) { content() }
 
