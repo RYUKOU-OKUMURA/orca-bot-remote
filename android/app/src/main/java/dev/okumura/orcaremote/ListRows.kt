@@ -50,31 +50,6 @@ internal fun OrcaIcon(
     tint: Color = MaterialTheme.colorScheme.onSurfaceVariant,
 ) = Icon(painterResource(id), description, modifier, tint)
 
-@Composable
-internal fun BotRow(bot: Bot, unread: Boolean, open: () -> Unit) {
-    val colors = MaterialTheme.colorScheme
-    val pausedWithPendingItems = bot.paused && bot.needsYou > 0
-    val preview = if (bot.needsYou == 1) "1 needs you" else "${bot.needsYou} need you"
-    ListRow(
-        title = bot.name,
-        unread = unread,
-        work = if (bot.working) listOfNotNull("作業中", bot.activeWork?.takeIf(String::isNotBlank)).joinToString(" · ") else null,
-        onClick = open,
-        leading = { BotFace(bot.name, bot.avatar) },
-        subtitle = when {
-            pausedWithPendingItems -> "$preview · 停止中"
-            bot.needsYou > 0 -> preview
-            bot.paused -> "停止中"
-            else -> markdownPreview(bot.lastSaid) ?: bot.specialty
-        },
-        subtitleIcon = R.drawable.ic_pending.takeIf { bot.needsYou > 0 },
-        subtitleColor = if (bot.needsYou > 0) colors.tertiary else colors.onSurfaceVariant,
-        subtitleMaxLines = if (pausedWithPendingItems) Int.MAX_VALUE else 1,
-        caption = relativeTime(bot.lastActivityAt, compact = true),
-        showChevron = false,
-    )
-}
-
 /** [archive] adds a long-press menu on archivable chats; [restore] replaces the pin with a restore button. */
 @Composable
 internal fun ChatRow(
@@ -145,14 +120,11 @@ internal fun ListRow(
     onLongClick: (() -> Unit)? = null,
     leading: @Composable () -> Unit,
     subtitle: String? = null,
-    @DrawableRes subtitleIcon: Int? = null,
-    subtitleColor: Color = MaterialTheme.colorScheme.onSurfaceVariant,
     caption: String? = null,
     unread: Boolean = false,
     work: String? = null,
     showChevron: Boolean = true,
     titleMaxLines: Int = 1,
-    subtitleMaxLines: Int = 1,
 ) {
     Row(
         modifier.fillMaxWidth().clip(MaterialTheme.shapes.small)
@@ -184,16 +156,8 @@ internal fun ListRow(
             }
             work?.let { WorkingBadge(it) }
             subtitle?.let {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    subtitleIcon?.let { id -> OrcaIcon(id, modifier = Modifier.size(16.dp), tint = subtitleColor) }
-                    Text(
-                        it,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = subtitleColor,
-                        maxLines = subtitleMaxLines,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
+                Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
         if (showChevron) OrcaIcon(R.drawable.ic_chevron, modifier = Modifier.size(18.dp))

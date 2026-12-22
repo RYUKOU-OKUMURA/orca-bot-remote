@@ -76,9 +76,10 @@ internal fun markdownInline(
     render(node)
 }
 
-// Parse only as far as the first visible line, even for a long conversation or summary.
-internal fun markdownPreview(text: String?): String? = text?.lineSequence()
+// Parse only as far as the first visible [lines], even for a long conversation or summary.
+internal fun markdownPreview(text: String?, lines: Int = 1): String? = text?.lineSequence()
     ?.map(String::trim)
     ?.filter(String::isNotEmpty)
     ?.map { markdownInline(parseMarkdown(it)).text.trim() }
-    ?.firstOrNull(String::isNotEmpty)
+    ?.filter(String::isNotEmpty)
+    ?.take(lines)?.joinToString("\n")?.ifEmpty { null }

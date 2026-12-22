@@ -389,6 +389,8 @@ internal fun HomeScreen(
         summary.refresh()
         openTaskCount.refresh()
     }
+    val rows = rememberLazyListState()
+    RememberReplies(meta, rows, covered = sheet.open) { bots.data?.bots.orEmpty() }
     val snackbar = remember { SnackbarHostState() }
     LaunchedEffect(showSuccess) {
         if (showSuccess) {
@@ -424,15 +426,17 @@ internal fun HomeScreen(
                             true
                         })
                     },
+                    state = rows,
                     contentPadding = PaddingValues(start = 8.dp, end = 8.dp, bottom = 8.dp),
                 ) {
-                    val botList = bots.data?.let(sheet.outbox::less)
+                    val botList = bots.data?.bots
                     val layout = homeLayout(botList.orEmpty(), sidebar.data)
                     val waiting = sheet.outbox.homeWaiting(items.data, items.askedAt, items.error != null, bots.data)
                     item(key = "top") { HomeTop(waiting, layout.bots, meta::avatar, { sheet.open(it) }, openBot) }
                     if (botList?.isEmpty() == true) item { Text("Bot が見つかりません", Modifier.padding(OrcaInset)) }
-                    fun botRow(bot: Bot, indent: Dp) = item(key = "bot/${bot.id}") {
-                        Box(Modifier.padding(start = indent)) { BotRow(bot, meta.unread(bot)) { openBot(bot.name) } }
+                    fun botRow(bot: Bot, indent: Dp) = item(key = botKey(bot)) {
+                        val mark = botMark(bot, waiting?.bots.orEmpty().contains(bot.name), meta.newReply(bot))
+                        Box(Modifier.padding(start = indent)) { BotRow(bot, mark) { openBot(bot.name) } }
                     }
                     fun groupRow(group: GroupRef, indent: Dp) = item(key = "group/${group.id}") {
                         ListRow(title = group.name, onClick = { openGroup(group) }, modifier = Modifier.padding(start = indent),

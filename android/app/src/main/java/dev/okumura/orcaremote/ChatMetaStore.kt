@@ -16,7 +16,12 @@ internal data class BotMeta(
     val archived: Map<String, Long> = emptyMap(),
     /** The bot's face as last seen, so a conversation opens with it; "" is a bot without one, null one never seen. */
     val avatar: String? = null,
+    /** The [replyHash] its row of the bot list showed when the owner last left that; null when they never did. */
+    val seen: Int? = null,
 )
+
+/** What is kept of the last reply: enough to tell another one from it, and not a word of it. 0 is none. */
+internal val Bot.replyHash: Int get() = lastSaid?.takeIf(String::isNotBlank).hashCode()
 
 /** What an archive changed, so the snackbar can put pins and read marks back. */
 internal data class ArchiveUndo(val bot: String, val ids: Set<String>, val pins: Set<String>, val read: Map<String, Long>)
@@ -93,6 +98,15 @@ internal class ChatMetaStore(
         val m = meta(bot.name)
         val knownActivity = maxOf(m.readAt, m.activity.values.maxOrNull() ?: 0)
         return (bot.lastActivityAt ?: 0) > knownActivity || m.activity.any { (id, at) -> at > (m.read[id] ?: 0) }
+    }
+
+    fun seen(bot: String): Int? = meta(bot).seen
+    fun saw(replies: Map<String, Int>) = replies.forEach { (bot, reply) -> save(bot, meta(bot).copy(seen = reply)) }
+
+    /** Whether the last reply is another one than the owner saw in the list, and came after they last opened the bot. */
+    fun newReply(bot: Bot): Boolean {
+        val seen = seen(bot.name) ?: return false
+        return bot.replyHash != 0 && bot.replyHash != seen && !bot.working && unread(bot)
     }
 
     fun pinned(bot: String, id: String) = id in meta(bot).pins

@@ -125,5 +125,8 @@ class MarkdownTest {
         assertEquals("Heading", markdownPreview("> ### Heading"))
         assertNull(markdownPreview(" \n---\n"))
         assertNull(markdownPreview(null))
+        assertEquals("できました\n案は2つです", markdownPreview("## できました\n\n---\n**案**は2つです\nつぎへ", lines = 2))
+        assertEquals("できました", markdownPreview("できました\n---", lines = 2))
+        assertNull(markdownPreview("---", lines = 2))
     }
 }

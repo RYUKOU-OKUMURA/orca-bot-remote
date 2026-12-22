@@ -1,5 +1,6 @@
 package dev.okumura.orcaremote
 
+import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -11,14 +12,19 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyListLayoutInfo
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -29,6 +35,11 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.compose.LifecycleStartEffect
+import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 
 /** What waits for the owner's answer: [items] on top of the list, and a dot on the rows of [bots]. */
 internal data class HomeWaiting(val items: List<PendingItem>, val bots: Set<String>)
@@ -46,7 +57,53 @@ internal fun Outbox.homeWaiting(items: List<PendingItem>?, askedAt: Long, failed
     return HomeWaiting(left, left.map { it.bot }.toSet())
 }
 
-internal enum class BotMark(val label: String) { WAITING("判断待ち"), WORKING("作業中") }
+internal enum class BotMark(val label: String) { WAITING("判断待ち"), WORKING("作業中"), NEW("新しい返事") }
+
+/** A row has room for one mark: the one that asks most of the owner. */
+internal fun botMark(bot: Bot, waiting: Boolean, news: Boolean) = when {
+    waiting -> BotMark.WAITING
+    bot.working -> BotMark.WORKING
+    news -> BotMark.NEW
+    else -> null
+}
+
+/** The replies that the rows showed. The owner knows them once they leave the list: a dot stays while they look at it. */
+internal class ShownReplies(private val meta: ChatMetaStore) : ViewModel() {
+    private val shown = mutableMapOf<String, Int>()
+
+    /** A row without a reply, which one that could not be read looks like too, leaves what was known. */
+    fun show(bots: List<Bot>) = bots.forEach { bot ->
+        shown[bot.name] = bot.replyHash.takeIf { it != 0 } ?: shown[bot.name] ?: meta.seen(bot.name) ?: 0
+    }
+
+    /** [recreating]: only the activity goes, as when the phone is turned. */
+    fun left(recreating: Boolean) {
+        if (!recreating) meta.saw(shown)
+    }
+}
+
+internal fun botKey(bot: Bot) = "bot/${bot.id}"
+
+/** Those of [bots] whose row can be seen from top to bottom. */
+internal fun LazyListLayoutInfo.wholeRows(bots: List<Bot>): List<Bot> {
+    val whole = visibleItemsInfo.filter { it.offset >= viewportStartOffset && it.offset + it.size <= viewportEndOffset }.map { it.key }.toSet()
+    return bots.filter { botKey(it) in whole }
+}
+
+/** Has [meta] remember which replies of [bots] the owner saw in [rows], unless something is [covered] over them. */
+@Composable
+internal fun RememberReplies(meta: ChatMetaStore, rows: LazyListState, covered: Boolean, bots: () -> List<Bot>) {
+    val replies = viewModel { ShownReplies(meta) }
+    LaunchedEffect(replies, rows, covered) {
+        if (!covered) snapshotFlow { rows.layoutInfo.wholeRows(bots()) }.collectLatest {
+            // Not the ones that only rush past.
+            delay(100)
+            replies.show(it)
+        }
+    }
+    val activity = LocalActivity.current
+    LifecycleStartEffect(replies) { onStopOrDispose { replies.left(activity?.isChangingConfigurations == true) } }
+}
 
 private class TopRow(val key: Any, val bot: String, val title: String, val open: () -> Unit)
 
@@ -96,7 +153,7 @@ private fun TopRows(mark: BotMark, avatar: (String) -> String?, rows: List<TopRo
             BotFace(row.bot, avatar(row.bot), 32.dp, row.bot)
             Text(row.title, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
                 style = if (mark == BotMark.WAITING) type.labelLarge else type.bodyMedium)
-            if (mark == BotMark.WORKING) Box(Modifier.semantics { contentDescription = mark.label }) { WorkRing() }
+            if (mark == BotMark.WORKING) Mark(mark)
         }
     }
     if (rows.size > ShownRows) Row(
@@ -105,5 +162,35 @@ private fun TopRows(mark: BotMark, avatar: (String) -> String?, rows: List<TopRo
     ) {
         Text(if (all) "たたむ" else "ほか ${rows.size - ShownRows}件", color = MaterialTheme.colorScheme.onSurfaceVariant, style = type.bodyMedium)
         OrcaIcon(R.drawable.ic_expanded, modifier = Modifier.size(18.dp).rotate(if (all) 180f else 0f))
+    }
+}
+
+@Composable
+private fun Mark(mark: BotMark) = Box(Modifier.semantics { contentDescription = mark.label }) {
+    val colors = MaterialTheme.colorScheme
+    if (mark == BotMark.WORKING) WorkRing()
+    else Box(Modifier.size(10.dp).background(if (mark == BotMark.WAITING) colors.tertiary else colors.primary, CircleShape))
+}
+
+@Composable
+internal fun BotRow(bot: Bot, mark: BotMark?, open: () -> Unit) = Row(
+    Modifier.fillMaxWidth().clip(MaterialTheme.shapes.small).clickable(role = Role.Button, onClick = open)
+        .padding(horizontal = 8.dp, vertical = 10.dp),
+    horizontalArrangement = Arrangement.spacedBy(OrcaGap),
+) {
+    val quiet = MaterialTheme.colorScheme.onSurfaceVariant
+    val type = MaterialTheme.typography
+    BotFace(bot.name, bot.avatar)
+    Column(Modifier.weight(1f)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(bot.name, Modifier.weight(1f), style = type.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Row(Modifier.padding(start = 8.dp), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
+                mark?.let { Mark(it) }
+                relativeTime(bot.lastActivityAt, compact = true)?.let { Text(it, color = quiet, style = type.bodySmall) }
+            }
+        }
+        (if (bot.paused) "停止中" else markdownPreview(bot.lastSaid, lines = 2) ?: bot.specialty)?.let {
+            Text(it, color = quiet, maxLines = 2, overflow = TextOverflow.Ellipsis, style = type.bodyMedium)
+        }
     }
 }
