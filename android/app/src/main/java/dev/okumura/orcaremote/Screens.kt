@@ -2,7 +2,6 @@ package dev.okumura.orcaremote
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -46,7 +45,6 @@ import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
@@ -1298,20 +1296,6 @@ internal fun DraftField(
 }
 
 @Composable
-internal fun DraftField(value: String, onValueChange: (String) -> Unit, label: String, modifier: Modifier, readOnly: Boolean) {
-    OutlinedTextField(
-        value = value,
-        onValueChange = onValueChange,
-        label = { Text(label) },
-        maxLines = 5,
-        readOnly = readOnly,
-        modifier = modifier,
-        textStyle = MaterialTheme.typography.bodyLarge,
-        colors = draftColors(),
-    )
-}
-
-@Composable
 private fun draftColors() = OutlinedTextFieldDefaults.colors(
     focusedLabelColor = orcaAccentText,
     focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -1421,52 +1405,4 @@ private fun EntryList(
 @Composable
 internal fun RefreshAction(model: ScreenModel<*>) {
     OrcaTextButton(onClick = { model.refresh() }, enabled = !model.loading) { Text("更新") }
-}
-
-@Composable
-internal fun MessageBubble(
-    presentation: MessagePresentation,
-    status: String? = null,
-    images: (@Composable () -> Unit)? = null,
-) {
-    val owner = presentation.kind == MessageKind.OWNER
-    val colors = MaterialTheme.colorScheme
-    Box(Modifier.fillMaxWidth()) {
-        Surface(
-            modifier = Modifier.align(if (owner) Alignment.CenterEnd else Alignment.CenterStart)
-                .fillMaxWidth(if (owner) 0.88f else 1f),
-            shape = MaterialTheme.shapes.large,
-            color = when (presentation.kind) {
-                MessageKind.OWNER -> colors.surfaceContainer
-                MessageKind.MAIL, MessageKind.NOTE -> colors.surface
-                MessageKind.OTHER -> Color.Transparent
-            },
-            contentColor = colors.onSurface,
-            border = if (presentation.kind != MessageKind.OTHER) BorderStroke(1.dp, colors.outlineVariant) else null,
-        ) {
-            Column(
-                Modifier.padding(
-                    horizontal = if (presentation.kind == MessageKind.OTHER) 0.dp else OrcaGap,
-                    vertical = 8.dp,
-                ),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                Text(
-                    presentation.heading,
-                    style = MaterialTheme.typography.labelLarge,
-                    color = colors.onSurfaceVariant,
-                )
-                presentation.subject?.let { SelectionContainer { Text(it, style = MaterialTheme.typography.titleSmall) } }
-                // An image-only message has no text left once its "[image]" lines are dropped.
-                if (images == null || presentation.body.isNotBlank()) {
-                    if (owner) SelectionContainer { Text(presentation.body) } else MarkdownText(presentation.body)
-                }
-                images?.invoke()
-                status?.let {
-                    Text(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                        style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
-                }
-            }
-        }
-    }
 }

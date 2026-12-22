@@ -364,7 +364,7 @@ private fun RemoteApp(
         }
         composable<GroupRoute> { entry ->
             val (id, name) = entry.toRoute<GroupRoute>()
-            if (api != null) GroupScreen(api, id, name, back, openSettings)
+            if (api != null) GroupScreen(api, meta, id, name, back, openSettings)
         }
         composable<ItemsRoute> { entry ->
             val answered by entry.savedStateHandle.getStateFlow(Answered, false).collectAsState()
