@@ -7,12 +7,17 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -55,11 +60,15 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.foundation.clickable
 import androidx.compose.ui.semantics.CustomAccessibilityAction
@@ -80,9 +89,11 @@ import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
-private val ListPadding = PaddingValues(horizontal = OrcaInset, vertical = OrcaGap)
+/** A narrow screen with large text has no room for both the face and the name. */
+internal fun roomForFace(widthDp: Int, fontScale: Float) = widthDp >= 360 || fontScale <= 1.15f
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -93,6 +104,7 @@ internal fun Page(
     snackbar: SnackbarHostState? = null,
     container: Color = MaterialTheme.colorScheme.background,
     onTitleClick: (() -> Unit)? = null,
+    face: (@Composable () -> Unit)? = null,
     content: @Composable (Modifier) -> Unit,
 ) {
     Scaffold(
@@ -104,13 +116,17 @@ internal fun Page(
                     expandedHeight = 56.dp,
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = container),
                     title = {
-                        Text(
-                            if (onTitleClick != null) "$title ▾" else title,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.semantics { heading() }
-                                .then(if (onTitleClick != null) Modifier.clickable(onClick = onTitleClick) else Modifier),
-                        )
+                        Row(
+                            if (onTitleClick == null) Modifier else Modifier.clip(MaterialTheme.shapes.small)
+                                .clickable(onClickLabel = "チャット一覧を開く", onClick = onTitleClick).heightIn(min = 48.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (face != null && roomForFace(LocalConfiguration.current.screenWidthDp, LocalDensity.current.fontScale)) {
+                                Box(Modifier.padding(end = 10.dp)) { face() }
+                            }
+                            Text(title, Modifier.weight(1f, fill = false).semantics { heading() }, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            if (onTitleClick != null) OrcaIcon(R.drawable.ic_expanded, modifier = Modifier.padding(start = 4.dp).size(20.dp))
+                        }
                     },
                     navigationIcon = {
                         if (back != null) {
@@ -222,20 +238,37 @@ private fun LoadError(
     settings: () -> Unit,
     modifier: Modifier,
     retry: () -> Unit = { model.refresh() },
-) {
-    val retryWithPermission = withLocalNetworkPermission(onDenied = {}, onGranted = retry)
+) = LoadError(error, model.loading, settings, modifier, withLocalNetworkPermission(onDenied = {}, onGranted = retry).takeIf { error == ApiError.CONNECTION } ?: retry)
+
+/** A read the owner asked for: [busy] while it runs. */
+internal class Retry(val busy: Boolean, val run: () -> Unit)
+
+/** For a screen that also reads by itself: waits for such a read, so a tap is never lost to one. */
+@Composable
+internal fun rememberRetry(error: ApiError?, load: suspend () -> Unit): Retry {
+    val scope = rememberCoroutineScope()
+    var busy by remember { mutableStateOf(false) }
+    val read: () -> Unit = {
+        if (!busy) {
+            busy = true
+            scope.launch { try { load() } finally { busy = false } }
+        }
+    }
+    val asking = withLocalNetworkPermission(onDenied = {}, onGranted = read)
+    return Retry(busy, if (error == ApiError.CONNECTION) asking else read)
+}
+
+@Composable
+internal fun LoadError(error: ApiError, loading: Boolean, settings: () -> Unit, modifier: Modifier, retry: () -> Unit) {
     Column(
         modifier.widthIn(max = 450.dp).padding(24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        Text(error.text, color = MaterialTheme.colorScheme.error)
+        Text(error.text, color = MaterialTheme.colorScheme.error, textAlign = TextAlign.Center)
         when (error) {
             ApiError.UNAUTHORIZED -> OrcaButton(onClick = settings) { Text("設定を開く") }
-            else -> OrcaButton(
-                onClick = if (error == ApiError.CONNECTION) retryWithPermission else retry,
-                enabled = !model.loading,
-            ) { Text("再試行") }
+            else -> OrcaButton(onClick = retry, enabled = !loading) { Text("再試行") }
         }
     }
 }
@@ -267,8 +300,12 @@ internal fun MainScreen(
     val id = shown
     var quotaOpen by rememberSaveable { mutableStateOf(false) }
     if (quotaOpen) QuotaSheet(api) { quotaOpen = false }
+    val actions: @Composable () -> Unit = {
+        QuotaButton { quotaOpen = true }
+        IconButton(onClick = openBots) { OrcaIcon(R.drawable.ic_bots, "Bot一覧", Modifier.size(24.dp)) }
+    }
     if (id == null) {
-        Page(MainBotName, action = { QuotaButton { quotaOpen = true }; IconButton(onClick = openBots) { OrcaIcon(R.drawable.ic_bots, "Bot一覧") } }, onTitleClick = openChats) { modifier ->
+        Page(MainBotName, action = actions, onTitleClick = openChats, face = { BotFace(MainBotName, meta.avatar(MainBotName), 32.dp) }) { modifier ->
             val error = chats.error
             if (error != null) LoadError(chats, error, settings, modifier)
             else if (chats.data == null) Box(modifier, contentAlignment = Alignment.Center) { CircularProgressIndicator() }
@@ -289,7 +326,7 @@ internal fun MainScreen(
         ConversationScreen(
             api, meta, MainBotName, id, MainBotName, destination, back = null, settings, openItem, openItems,
             onTitleClick = openChats,
-            leadingAction = { QuotaButton { quotaOpen = true }; IconButton(onClick = openBots) { OrcaIcon(R.drawable.ic_bots, "Bot一覧") } },
+            actions = actions,
             // The chat is gone (or the list is newer): pick again; with none left the empty state offers a new one.
             historyNotFound = {
                 scope.launch {
@@ -657,6 +694,7 @@ internal fun NewChatScreen(
 
 private data class ConversationSnapshot(val messages: Messages, val requestedAt: Long)
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ConversationScreen(
     api: OrcaApi,
@@ -670,7 +708,7 @@ internal fun ConversationScreen(
     openItem: (String, Long) -> Unit = { _, _ -> },
     openItems: () -> Unit = {},
     onTitleClick: (() -> Unit)? = null,
-    leadingAction: @Composable () -> Unit = {},
+    actions: @Composable () -> Unit = {},
     historyNotFound: () -> Unit = {},
 ) {
     val resolver = LocalContext.current.applicationContext.contentResolver
@@ -683,6 +721,7 @@ internal fun ConversationScreen(
             ""
         }
     }
+    val chat = requireNotNull(sender.chat)
     ApplySharedDraft(destination, sender)
     val model = liveScreenModel(api, ScreenUpdates.BOTS, "messages/$chatId") {
         val requestedAt = System.currentTimeMillis()
@@ -697,41 +736,8 @@ internal fun ConversationScreen(
     }
     // Also after the history was shown once: the chat may have been deleted since.
     LaunchedEffect(model.error) { if (model.error == ApiError.NOT_FOUND) historyNotFound() }
-    val today = rememberToday()
-    val commands: ScreenModel<ChatCommands> = viewModel(key = "commands/$chatId") { ScreenModel { api.commands(bot, chatId) } }
-    val ready = model.data != null
-    val strip = rememberStripModel(api, bot == MainBotName, ready)
-    LaunchedEffect(ready) { if (ready) commands.refresh() }
-    val catalog = commands.data.takeIf { commands.error == null }
-    val snackbar = remember { SnackbarHostState() }
-    val scope = rememberCoroutineScope()
-    var switching by remember { mutableStateOf(false) }
-    val listState = rememberLazyListState()
-    val fetchImage: ImageFetcher = remember(api, bot, chatId) { { id -> api.image(bot, chatId, id) } }
-    var viewing by remember { mutableStateOf<ChatImageRef?>(null) }
-    val openImage: (ChatImageRef) -> Unit = remember { { viewing = it } }
-    val pending = sender.pendingMessage
-    val pendingStatus = pendingState(
-        sender.sending, sender.error != null || sender.pendingAttachmentError != null,
-        sender.deliveryUncertain,
-    )
-    LaunchedEffect(pending, sender.sending) {
-        if (pending != null && sender.sending) listState.requestScrollToItem(0)
-    }
-    val result = sender.result
-    LaunchedEffect(result) {
-        if (result != null) {
-            if (result.isNotEmpty()) {
-                commands.refresh(afterCurrent = true)
-                scope.launch { snackbar.showSnackbar(result) }
-            }
-            sender.resultShown()
-            model.refresh(afterCurrent = true)
-            listState.requestScrollToItem(0)
-        }
-    }
-    BackHandler(sender.sending) {}
-    val every = rereadEvery(model.error, model.data?.messages?.working == true)
+    val messages = snapshot?.messages
+    val every = rereadEvery(model.error, messages?.working == true)
     LaunchedEffect(lifecycle, model, every) {
         if (every != null) lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (true) {
@@ -740,159 +746,236 @@ internal fun ConversationScreen(
             }
         }
     }
+    val retry = rememberRetry(model.error) { model.load(afterCurrent = true) }
+    val ready = messages != null
+    val today = rememberToday()
+    val strip = rememberStripModel(api, bot == MainBotName, ready)?.data
+    val groups = remember(strip, today) { strip?.stripGroups(today).orEmpty() }
+    LaunchedEffect(strip) { strip?.let { meta.observeFaces(it.bots) } }
+    LoadUnseenFaces(api, meta, listOf(bot))
+
+    val scope = rememberCoroutineScope()
+    val focus = LocalFocusManager.current
+    val commands: ScreenModel<ChatCommands> = viewModel(key = "commands/$chatId") { ScreenModel { api.commands(bot, chatId) } }
+    LaunchedEffect(ready) { if (ready) commands.refresh() }
+    val catalog = commands.data.takeIf { commands.error == null }
+    val asksCommand = slashQuery(sender.draft) != null
+    LaunchedEffect(asksCommand) { if (asksCommand && ready && catalog == null) commands.refresh() }
+    var adding by rememberSaveable { mutableStateOf(false) }
+    // The model or effort just tapped, shown as chosen until the server's own list says so.
+    var picked by remember { mutableStateOf<Pair<String, String>?>(null) }
+    // Switches without touching the draft, attachments or skills; the slash command path rewrites the draft.
+    fun switch(name: String, value: String) {
+        picked = name to value
+        chat.notice = null
+        scope.launch {
+            try {
+                // While the list reloads, its efforts may still belong to the previous model.
+                snapshotFlow { commands.loading }.first { !it }
+                val option = commands.data?.options.chipMenus().firstOrNull { it.first == name }?.second
+                if (option == null || option.choices.none { it.value == value }) throw ApiFailure(ApiError.BAD_REQUEST)
+                api.runCommand(bot, chatId, name, value)
+            } catch (failure: ApiFailure) {
+                picked = null
+                chat.notice = (if (name == "model") "モデル" else "推論の強さ") + "を変更できませんでした: " + when (failure.error) {
+                    ApiError.CONFLICT -> "このチャットは閉じています"
+                    ApiError.BAD_REQUEST -> "選択肢を選び直してください"
+                    ApiError.UNKNOWN_RESULT -> "変わったか確認できません。選択中の表示で確かめてください"
+                    else -> failure.error.text
+                }
+            }
+            // Also after a failure: the switch may have landed even when the reply was lost.
+            commands.load(afterCurrent = true)
+            picked = null
+        }
+    }
+    val editable = !sender.sending && sender.result == null && !chat.reading
+    val choose = rememberAttachmentChooser(chat, editable)
+    if (adding) AddSheet(
+        catalog?.options, picked, enabled = picked == null && editable && !sender.deliveryUncertain,
+        error = chat.notice ?: "モデルと推論の強さを読み取れませんでした".takeIf { commands.error != null },
+        choose.images, choose.files, ::switch,
+    ) {
+        adding = false
+        chat.notice = null
+    }
+
+    var opened by remember { mutableStateOf<StripGroup?>(null) }
+    opened?.let { group -> groups[group]?.let { StripSheet(group, it, openItem) { opened = null } } }
+    var range by remember { mutableStateOf<String?>(null) }
+    range?.let { RangeSheet(it) { range = null } }
+    val fetchImage: ImageFetcher = remember(api, bot, chatId) { { id -> api.image(bot, chatId, id) } }
+    var viewing by remember { mutableStateOf<ChatImageRef?>(null) }
+    val openImage: (ChatImageRef) -> Unit = remember { { viewing = it } }
+    val pickRange: (String) -> Unit = remember { { range = it } }
     viewing?.let { ImageViewer(it, fetchImage) { viewing = null } }
-    Page(title, back = back?.let { { if (!sender.sending) it() } }, snackbar = snackbar, onTitleClick = onTitleClick, action = {
-        leadingAction()
-        OrcaTextButton(onClick = {
-            model.refresh()
-            strip?.refresh()
-            if (ready) commands.refresh(afterCurrent = true)
-        }, enabled = !model.loading) { Text("更新") }
-    }) { modifier ->
+
+    val listState = rememberLazyListState()
+    val pending = sender.pendingMessage
+    val pendingStatus = pendingState(
+        sender.sending, sender.error != null || sender.pendingAttachmentError != null,
+        sender.deliveryUncertain,
+    )
+    // What the failed message's own bubble says; the line above the message box leaves that out.
+    val reason = if (pending != null && pendingStatus == PendingState.FAILED) {
+        sender.pendingAttachmentError ?: sender.error?.let(::conversationSendError)
+    } else null
+    LaunchedEffect(pending, sender.sending) {
+        if (pending != null && sender.sending) listState.requestScrollToItem(0)
+    }
+    var news by remember { mutableStateOf<String?>(null) }
+    val newsTime = readingTime(4_000)
+    LaunchedEffect(news) {
+        if (news != null) {
+            delay(newsTime)
+            news = null
+        }
+    }
+    val result = sender.result
+    LaunchedEffect(result) {
+        if (result != null) {
+            if (result.isNotEmpty()) {
+                commands.refresh(afterCurrent = true)
+                news = result
+            }
+            sender.resultShown()
+            model.refresh(afterCurrent = true)
+            listState.requestScrollToItem(0)
+        }
+    }
+    BackHandler(sender.sending) {}
+    val keyboard = WindowInsets.isImeVisible
+    val rows = remember(messages) {
+        messages?.entries.orEmpty().let { entryKeys(it).zip(it) }
+            .filterNot { (_, entry) -> entry is Entry.Message && isSilentReply(entry.role, entry.text) }.asReversed()
+    }
+    Page(title, back?.let { { if (!sender.sending) it() } }, actions, onTitleClick = onTitleClick,
+        face = { BotFace(bot, meta.avatar(bot), 32.dp, bot.takeIf { it != title }) }) { modifier ->
         Column(modifier.imePadding()) {
-            strip?.data?.let { ActivityStrip(it, today, openItem, openItems) }
-            DataContent(Modifier.weight(1f).fillMaxWidth(), model, settings, keepDataOnError = true) { (result, _) ->
-                if (result.entries.isEmpty() && sender.sentMessages.isEmpty() && pending == null) {
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Text("メッセージはまだありません")
-                    }
-                } else {
-                    LazyColumn(
-                        modifier = Modifier.fillMaxSize(),
-                        state = listState,
-                        reverseLayout = true,
-                        contentPadding = ListPadding,
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        if (pending != null) item(key = "pending-message") {
-                            val reason = if (pendingStatus == PendingState.FAILED) {
-                                sender.pendingAttachmentError ?: sender.error?.let(::conversationSendError)
-                            } else null
-                            PendingBubble(pending, pendingStatus, reason)
-                        }
-                        items(sender.sentMessages.asReversed()) { message ->
-                            PendingBubble(message, PendingState.SENT,
-                                if (model.error != null) "会話の更新に失敗" else null)
-                        }
-                        val keys = entryKeys(result.entries)
-                        items(result.entries.withIndex().filterNot { (_, entry) ->
-                            entry is Entry.Message && isSilentReply(entry.role, entry.text)
-                        }.reversed(), key = { keys[it.index] }) { (_, entry) ->
-                            when (entry) {
-                                is Entry.Message -> MessageBubble(entry, fetchImage, openImage)
-                                is Entry.Tool -> Row(
-                                    Modifier.fillMaxWidth().padding(horizontal = OrcaGap),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    OrcaIcon(R.drawable.ic_tool, modifier = Modifier.size(16.dp))
-                                    Text(
-                                        entry.name,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                            }
+            val body = Modifier.weight(1f).fillMaxWidth()
+            val error = model.error
+            if (messages == null) Box(body, Alignment.Center) {
+                if (error == null) CircularProgressIndicator() else LoadError(error, retry.busy, settings, Modifier, retry.run)
+            } else ChatList(
+                listState, rows.firstOrNull { (_, entry) -> entry is Entry.Message && entry.role == "assistant" }?.first,
+                empty = messages.entries.isEmpty() && sender.sentMessages.isEmpty() && pending == null, body,
+                end = {
+                    if (messages.activeWorkers.isNotEmpty()) WorkingLine("作業中 · " + messages.activeWorkers.joinToString("、") { it.title })
+                    else if (messages.working) WorkingLine("応答を作成中…")
+                    if (keyboard || groups.nowGroups().isEmpty()) Spacer(Modifier.height(OrcaGap)) else NowLine(groups) { opened = it }
+                },
+            ) {
+                if (pending != null) item("pending-message") { PendingBubble(pending, pendingStatus, reason) }
+                items(sender.sentMessages.asReversed()) { message ->
+                    PendingBubble(message, PendingState.SENT, if (error != null) "会話の更新に失敗" else null)
+                }
+                items(rows, key = { it.first }) { (_, entry) ->
+                    when (entry) {
+                        is Entry.Message -> MessageRow(entry, fetchImage, openImage, pickRange)
+                        is Entry.Tool -> Row(
+                            Modifier.fillMaxWidth().padding(start = OrcaGap, top = OrcaGap, end = OrcaGap),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            OrcaIcon(R.drawable.ic_tool, modifier = Modifier.size(16.dp))
+                            Text(
+                                entry.name,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
                     }
                 }
             }
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            Column(
-                Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).padding(ListPadding),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                model.data?.messages?.let { data ->
-                    if (data.activeWorkers.isNotEmpty()) {
-                        WorkingBadge("作業中 · " + data.activeWorkers.joinToString("、") { it.title })
-                    } else if (data.state == "working" || data.state == "running") {
-                        WorkingBadge("応答を作成中…")
-                    }
-                }
-                if (model.data != null) {
-                    ConversationInput(sender, catalog, busy = switching, chips = { chipsModifier ->
-                        // Switches without touching the draft, attachments or skills; the slash command path rewrites the draft.
-                        ChatOptionChips(
-                            catalog?.options, chipsModifier,
-                            // While the catalog reloads, the effort list may still belong to the previous model.
-                            enabled = !switching && !commands.loading && !sender.sending && sender.result == null &&
-                                !sender.deliveryUncertain && sender.chat?.reading != true,
-                        ) { name, value ->
-                            switching = true
-                            scope.launch {
-                                val option = if (name == "model") catalog?.options?.model else catalog?.options?.effort
-                                val label = option?.labelOf(value) ?: value
-                                val message = try {
-                                    api.runCommand(bot, chatId, name, value)
-                                    if (name == "model") "モデルを $label に変更しました" else "推論強度を $label に変更しました"
-                                } catch (failure: ApiFailure) {
-                                    val what = if (name == "model") "モデル" else "推論強度"
-                                    "${what}を変更できませんでした: " + when (failure.error) {
-                                        ApiError.CONFLICT -> "このチャットは閉じています"
-                                        ApiError.BAD_REQUEST -> "選択肢を選び直してください"
-                                        ApiError.UNKNOWN_RESULT -> "変わったか確認できません。更新して確かめてください"
-                                        else -> failure.error.text
-                                    }
-                                } finally {
-                                    switching = false
-                                    // Also after a failure: the switch may have landed even when the reply was lost.
-                                    commands.refresh(afterCurrent = true)
-                                }
-                                snackbar.showSnackbar(message)
-                            }
-                        }
-                    }) { cmd, confirmed ->
-                        sender.submit(sender.draft, confirmed) {
-                            api.runCommand(bot, chatId, cmd.name, cmd.argument)
-                            when (cmd.name) {
-                                "clear" -> "会話をリセットしました"
-                                "compact" -> "会話の圧縮をリクエストしました"
-                                "model" -> "モデルを ${cmd.argument} に変更しました"
-                                else -> "推論強度を ${cmd.argument} に変更しました"
-                            }
+            val slot = dockSlot(
+                keyboard,
+                notice = chat.notice?.takeIf { !adding && it != reason },
+                uncertain = sender.deliveryUncertain && !sender.sending,
+                sendError = sender.error?.takeIf { reason == null || it == ApiError.UNAUTHORIZED },
+                loadError = error.takeIf { ready },
+                news = news,
+                waiting = groups[StripGroup.WAITING],
+            )
+            ConversationInput(
+                sender, catalog, ready, busy = picked != null, slot, retry.busy,
+                act = {
+                    when (it) {
+                        is DockSlot.Waiting -> if (it.count == 1) openItem(it.first.bot, it.first.number) else openItems()
+                        is DockSlot.Notice -> when (it.action) {
+                            SlotAction.RETRY -> retry.run()
+                            SlotAction.SETTINGS -> settings()
+                            SlotAction.CLOSE -> if (chat.notice != null) chat.notice = null else sender.errorShown()
+                            SlotAction.MARK_SENT -> sender.markAsSent()
+                            null -> Unit
                         }
                     }
+                },
+                openAdd = {
+                    focus.clearFocus()
+                    chat.notice = null
+                    commands.refresh()
+                    adding = true
+                },
+            ) { cmd, confirmed ->
+                sender.submit(sender.draft, confirmed) {
+                    api.runCommand(bot, chatId, cmd.name, cmd.argument)
+                    when (cmd.name) {
+                        "clear" -> "会話をリセットしました"
+                        "compact" -> "会話の圧縮をリクエストしました"
+                        "model" -> "モデルを ${cmd.argument} に変更しました"
+                        else -> "推論の強さを ${cmd.argument} に変更しました"
+                    }
                 }
-                SendStatus(sender, settings, conflict = conversationSendError(ApiError.CONFLICT),
-                    badRequest = conversationSendError(ApiError.BAD_REQUEST),
-                    showError = pending == null || pendingStatus != PendingState.FAILED)
             }
         }
     }
 }
 
+/** Reads the bots once when one of [names] was never seen; until then, and without an answer, its first letter stands in. */
 @Composable
-internal fun PendingBubble(message: PendingMessage, state: PendingState, reason: String?) {
+internal fun LoadUnseenFaces(api: OrcaApi, meta: ChatMetaStore, names: List<String>) {
+    val unseen = names.any { meta.avatar(it) == null }
+    LaunchedEffect(api, unseen) {
+        if (unseen) try {
+            meta.observeFaces(api.bots().bots)
+        } catch (_: ApiFailure) {
+        }
+    }
+}
+
+@Composable
+internal fun PendingBubble(message: PendingMessage, state: PendingState, reason: String?) = Spoken("あなた") {
     val status = when (state) {
         PendingState.SENDING -> "送信中…"
         PendingState.UNCERTAIN -> "送れたか確認できません"
         PendingState.FAILED -> "送れませんでした"
         PendingState.SENT -> "送信済み"
     }
-    val body = (listOf(message.text).filter { it.isNotEmpty() } + message.attachments).joinToString("\n")
-    MessageBubble(MessagePresentation(MessageKind.OWNER, "あなた", body),
-        status = listOfNotNull(status, reason).joinToString("\n"))
+    OwnerBubble(
+        (listOf(message.text).filter { it.isNotEmpty() } + message.attachments).joinToString("\n"),
+        listOfNotNull(status, reason).joinToString("\n"),
+        failed = state == PendingState.UNCERTAIN || state == PendingState.FAILED,
+    )
 }
 
 @Composable
-private fun MessageBubble(message: Entry.Message, fetchImage: ImageFetcher, openImage: (ChatImageRef) -> Unit) {
+private fun MessageRow(message: Entry.Message, fetchImage: ImageFetcher, openImage: (ChatImageRef) -> Unit, pickRange: (String) -> Unit) {
     val presentation = remember(message) { presentMessage(message.role, message.text, message.images.isNotEmpty(), message.typed) }
-    if (presentation.kind == MessageKind.MAIL || presentation.kind == MessageKind.NOTE) {
-        FoldedMessage(presentation)
-        return
+    val images: (@Composable () -> Unit)? = if (message.images.isEmpty()) null else ({ ChatImages(message.images, fetchImage, openImage) })
+    when (presentation.kind) {
+        MessageKind.MAIL, MessageKind.NOTE -> FoldedMessage(presentation)
+        MessageKind.OWNER -> Spoken(presentation.heading) { OwnerBubble(presentation.body, images = images) }
+        MessageKind.OTHER -> Spoken(presentation.heading) { Reply(presentation.body, pickRange, images) }
     }
-    MessageBubble(presentation, images = if (message.images.isEmpty()) null else {
-        { ChatImages(message.images, fetchImage, openImage) }
-    })
 }
 
 /** Mail between bots and Orca's own notes: one line until tapped. */
 @Composable
 private fun FoldedMessage(presentation: MessagePresentation) {
     var open by remember { mutableStateOf(false) }
-    Column {
+    Column(Modifier.padding(top = OrcaGap)) {
         // Closed: one ellipsized line. Open: the full subject, then the body.
         FoldHeader(if (open) presentation.heading else listOfNotNull(presentation.heading, presentation.subject).joinToString(" · "),
             null, open) { open = !open }
@@ -907,54 +990,6 @@ internal fun conversationSendError(error: ApiError) = when (error) {
     ApiError.CONFLICT -> "このチャットは閉じているため送れません"
     ApiError.BAD_REQUEST -> "本文・コマンドの引数・スキル・添付を確認してください"
     else -> error.text
-}
-
-@Composable
-internal fun MessageBubble(
-    presentation: MessagePresentation,
-    status: String? = null,
-    images: (@Composable () -> Unit)? = null,
-) {
-    val owner = presentation.kind == MessageKind.OWNER
-    val colors = MaterialTheme.colorScheme
-    Box(Modifier.fillMaxWidth()) {
-        Surface(
-            modifier = Modifier.align(if (owner) Alignment.CenterEnd else Alignment.CenterStart)
-                .fillMaxWidth(if (owner) 0.88f else 1f),
-            shape = MaterialTheme.shapes.large,
-            color = when (presentation.kind) {
-                MessageKind.OWNER -> colors.surfaceContainer
-                MessageKind.MAIL, MessageKind.NOTE -> colors.surface
-                MessageKind.OTHER -> Color.Transparent
-            },
-            contentColor = colors.onSurface,
-            border = if (presentation.kind != MessageKind.OTHER) BorderStroke(1.dp, colors.outlineVariant) else null,
-        ) {
-            Column(
-                Modifier.padding(
-                    horizontal = if (presentation.kind == MessageKind.OTHER) 0.dp else OrcaGap,
-                    vertical = 8.dp,
-                ),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                Text(
-                    presentation.heading,
-                    style = MaterialTheme.typography.labelLarge,
-                    color = colors.onSurfaceVariant,
-                )
-                presentation.subject?.let { SelectionContainer { Text(it, style = MaterialTheme.typography.titleSmall) } }
-                // An image-only message has no text left once its "[image]" lines are dropped.
-                if (images == null || presentation.body.isNotBlank()) {
-                    if (owner) SelectionContainer { Text(presentation.body) } else MarkdownText(presentation.body)
-                }
-                images?.invoke()
-                status?.let {
-                    Text(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                        style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
-                }
-            }
-        }
-    }
 }
 
 @Composable
@@ -1386,4 +1421,52 @@ private fun EntryList(
 @Composable
 internal fun RefreshAction(model: ScreenModel<*>) {
     OrcaTextButton(onClick = { model.refresh() }, enabled = !model.loading) { Text("更新") }
+}
+
+@Composable
+internal fun MessageBubble(
+    presentation: MessagePresentation,
+    status: String? = null,
+    images: (@Composable () -> Unit)? = null,
+) {
+    val owner = presentation.kind == MessageKind.OWNER
+    val colors = MaterialTheme.colorScheme
+    Box(Modifier.fillMaxWidth()) {
+        Surface(
+            modifier = Modifier.align(if (owner) Alignment.CenterEnd else Alignment.CenterStart)
+                .fillMaxWidth(if (owner) 0.88f else 1f),
+            shape = MaterialTheme.shapes.large,
+            color = when (presentation.kind) {
+                MessageKind.OWNER -> colors.surfaceContainer
+                MessageKind.MAIL, MessageKind.NOTE -> colors.surface
+                MessageKind.OTHER -> Color.Transparent
+            },
+            contentColor = colors.onSurface,
+            border = if (presentation.kind != MessageKind.OTHER) BorderStroke(1.dp, colors.outlineVariant) else null,
+        ) {
+            Column(
+                Modifier.padding(
+                    horizontal = if (presentation.kind == MessageKind.OTHER) 0.dp else OrcaGap,
+                    vertical = 8.dp,
+                ),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    presentation.heading,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = colors.onSurfaceVariant,
+                )
+                presentation.subject?.let { SelectionContainer { Text(it, style = MaterialTheme.typography.titleSmall) } }
+                // An image-only message has no text left once its "[image]" lines are dropped.
+                if (images == null || presentation.body.isNotBlank()) {
+                    if (owner) SelectionContainer { Text(presentation.body) } else MarkdownText(presentation.body)
+                }
+                images?.invoke()
+                status?.let {
+                    Text(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                        style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+                }
+            }
+        }
+    }
 }

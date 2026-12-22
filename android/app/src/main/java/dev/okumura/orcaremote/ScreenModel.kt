@@ -108,7 +108,7 @@ internal class SendModel<T>(
 
     fun canStartCommand(): Boolean {
         if (!deliveryUncertain || lastCommand != null) return true
-        chat?.notice = "前の送信を確認してください。「送信済みとして閉じる」か、再送確認で「もう一度送る」を選んでからコマンドを使えます"
+        chat?.notice = "前の送信を確認するまで、コマンドは使えません"
         return false
     }
 
@@ -187,6 +187,11 @@ internal class SendModel<T>(
 
     fun resultShown() {
         result = null
+    }
+
+    /** Only for a command: a failed message keeps its reason in its bubble. */
+    fun errorShown() {
+        if (pendingMessage == null) error = null
     }
 
     suspend fun <History> loadHistory(fetch: suspend () -> History): History {

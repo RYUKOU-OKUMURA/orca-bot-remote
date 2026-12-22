@@ -173,10 +173,6 @@ internal fun ChoiceMenu(
     }
 }
 
-/** The label of [value] (the current value by default), falling back to the raw value, then to [fallback]. */
-internal fun OptionDescriptor.labelOf(value: String? = current, fallback: String = ""): String =
-    choices.firstOrNull { it.value == value }?.label ?: value ?: fallback
-
 /** The model and effort options that have choices to show, in chip order. */
 internal fun ChatOptions?.chipMenus(): List<Pair<String, OptionDescriptor>> =
     listOfNotNull(this?.model?.let { "model" to it }, this?.effort?.let { "effort" to it })
@@ -184,20 +180,3 @@ internal fun ChatOptions?.chipMenus(): List<Pair<String, OptionDescriptor>> =
 
 /** The value to send for a pick, or null when it is already current. */
 internal fun OptionDescriptor.switchTarget(value: String?): String? = value?.takeIf { it != current }
-
-/** Model and effort chips of an open chat; a pick that is already current sends nothing. */
-@Composable
-internal fun ChatOptionChips(
-    options: ChatOptions?, modifier: Modifier, enabled: Boolean, switch: (name: String, value: String) -> Unit,
-) {
-    val menus = options.chipMenus()
-    if (menus.isEmpty()) return
-    FlowRow(modifier, horizontalArrangement = Arrangement.spacedBy(8.dp), itemVerticalAlignment = Alignment.CenterVertically) {
-        menus.forEach { (name, option) ->
-            ChoiceMenu(
-                option.labelOf(fallback = if (name == "model") "モデル" else "推論"),
-                option.choices.map { it.value to it.label }, option.current, enabled,
-            ) { value -> option.switchTarget(value)?.let { switch(name, it) } }
-        }
-    }
-}

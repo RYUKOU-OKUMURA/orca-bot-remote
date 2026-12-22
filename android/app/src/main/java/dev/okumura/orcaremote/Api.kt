@@ -416,7 +416,7 @@ internal enum class ApiError(val text: String) {
     CONFLICT("状態が変わったため送れませんでした"),
     WRITE_FAILED("Bot に送れませんでした"),
     WRITE_UNAVAILABLE("Mac mini の書き込み設定が済んでいません。"),
-    UNKNOWN_RESULT("送れたか確認できませんでした。会話を更新して確かめてください。"),
+    UNKNOWN_RESULT("送れたか確認できませんでした。会話を見て確かめてください。"),
     TASKS("タスクリストを読み書きできませんでした"),
     NOT_SAVED("送信の記録を端末に保存できなかったため、送っていません。もう一度お試しください。"),
 }

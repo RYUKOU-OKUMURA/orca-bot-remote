@@ -126,6 +126,15 @@ class MessagePresentationTest {
         assertEquals(MessagePresentation(MessageKind.OTHER, "Bot", text), presentMessage("assistant", text))
     }
 
+    /** A long press copies the reply as the bot wrote it, so tables, code and links can be used elsewhere. */
+    @Test
+    fun whatIsCopiedKeepsTheMarkupWithoutOrcasOwnLines() {
+        val text = "## 見出し\n\n[資料](https://example.com)\n[image]\n```kotlin\nval a = 1\n```\nNO_REPLY"
+
+        assertEquals("## 見出し\n\n[資料](https://example.com)\n```kotlin\nval a = 1\n```",
+            presentMessage("assistant", text, hasImages = true).body)
+    }
+
     @Test
     fun imageOnlyOwnerMessageLeavesEmptyBody() {
         val text = "orcaTabId: structured-agent-session-1\n\n[image]\n[image]"
