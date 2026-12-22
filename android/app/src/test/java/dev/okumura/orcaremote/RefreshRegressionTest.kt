@@ -11,6 +11,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
@@ -118,6 +119,40 @@ class RefreshRegressionTest {
         assertEquals(1, reads)
         pass(10)
         assertEquals(3, reads)
+    }
+
+    @Test fun aConversationIsStoredAsReadOnlyForNewContentAndOnLeavingYetTheListsTellTheSame() = onMain {
+        val owner = Owner().apply { lifecycle.currentState = Lifecycle.State.RESUMED }
+        var writes = 0
+        val meta = ChatMetaStore(emptyMap()) { _, _ -> writes++ }
+        val markedByEveryRead = ChatMetaStore(emptyMap()) { _, _ -> }
+        val shown = MutableStateFlow<ConversationSnapshot?>(null)
+        backgroundScope.launch { owner.lifecycle.keepRead(shown) { meta.markRead("B", "c", it) } }
+        fun writesAfter(change: () -> Unit): Int {
+            writes = 0
+            change()
+            runCurrent()
+            return writes
+        }
+        fun read(at: Long, text: String) = writesAfter {
+            shown.value = ConversationSnapshot(Messages(entries = listOf(Entry.Message("assistant", text))), at)
+            markedByEveryRead.markRead("B", "c", at)
+        }
+        assertEquals(1, read(10, "一"))
+        for (at in 20L..60L step 10) assertEquals(0, read(at, "一"))
+        assertEquals(1, read(70, "二"))
+        assertEquals(0, read(80, "二"))
+        assertEquals(1, writesAfter { owner.lifecycle.currentState = Lifecycle.State.STARTED })
+        // The chat's own row and the bot's, for activity at any time.
+        fun ChatMetaStore.unreadAt(at: Long): List<Boolean> {
+            val chat = Chat("c", home = true, lastActivityAt = at)
+            observeChats("B", listOf(chat))
+            return listOf(unread("B", chat), unread(Bot("1", "B", lastActivityAt = at)))
+        }
+        for (at in 0L..100L) {
+            assertEquals("$at", List(2) { at > 80 }, markedByEveryRead.unreadAt(at))
+            assertEquals("$at", List(2) { at > 80 }, meta.unreadAt(at))
+        }
     }
 
     @Test fun boardRefreshesWhenLeavingOrDisposingExactlyOnce() {

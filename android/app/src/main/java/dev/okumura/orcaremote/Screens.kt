@@ -59,6 +59,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -86,7 +87,9 @@ import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
 
 /** A narrow screen with large text has no room for both the face and the name. */
@@ -689,7 +692,24 @@ internal fun NewChatScreen(
     }
 }
 
-private data class ConversationSnapshot(val messages: Messages, val requestedAt: Long)
+internal data class ConversationSnapshot(val messages: Messages, val requestedAt: Long)
+
+/**
+ * Tells [mark] up to when the conversation in front of the owner is read: when what it shows changed, and once more on leaving,
+ * for the reads since then that brought nothing new. Marks are stored, so not after every read.
+ */
+internal suspend fun Lifecycle.keepRead(shown: Flow<ConversationSnapshot?>, mark: (at: Long) -> Unit) =
+    repeatOnLifecycle(Lifecycle.State.RESUMED) {
+        var last: ConversationSnapshot? = null
+        try {
+            shown.filterNotNull().collect {
+                if (it.messages != last?.messages) mark(it.requestedAt)
+                last = it
+            }
+        } finally {
+            last?.let { mark(it.requestedAt) }
+        }
+    }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -725,15 +745,10 @@ internal fun ConversationScreen(
         ConversationSnapshot(sender.loadHistory { api.messages(bot, chatId) }, requestedAt)
     }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    val snapshot = model.data
-    LaunchedEffect(snapshot, lifecycle) {
-        if (snapshot != null) lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            meta.markRead(bot, chatId, snapshot.requestedAt)
-        }
-    }
+    LaunchedEffect(model, lifecycle) { lifecycle.keepRead(snapshotFlow { model.data }) { meta.markRead(bot, chatId, it) } }
     // Also after the history was shown once: the chat may have been deleted since.
     LaunchedEffect(model.error) { if (model.error == ApiError.NOT_FOUND) historyNotFound() }
-    val messages = snapshot?.messages
+    val messages = model.data?.messages
     LaunchedEffect(lifecycle, model) {
         lifecycle.reread({ rereadEvery(model.error, model.data?.messages?.working == true) }, { sender.sending }) { model.load() }
     }
