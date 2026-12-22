@@ -440,6 +440,7 @@ internal class AnswerSheetModel(
         if (unknown != null) doubted = answer to unknown
         else {
             outbox.hold(answer, undoTime)
+            save()
             moveOn(page.item)
         }
     }
@@ -458,6 +459,7 @@ internal class AnswerSheetModel(
 
     private fun resend(answer: Answer) {
         outbox.resend(answer)
+        save()
         if (open && place?.item == answer.item) moveOn(answer.item)
     }
 

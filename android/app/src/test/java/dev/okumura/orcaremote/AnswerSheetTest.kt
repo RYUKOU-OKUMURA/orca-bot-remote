@@ -596,6 +596,36 @@ class AnswerSheetTest {
     }
 
     @Test
+    fun whatIsSavedKnowsOfAnAnswerAsSoonAsItGoes() = runTest(dispatcher) {
+        // Given before the list has arrived; sent again from its line while the sheet is closed.
+        for (again in listOf(false, true)) {
+            waiting.clear()
+            put(a, "a1", ask("投稿していい？", "はい"))
+            refused = ApiError.CONNECTION.takeIf { again }
+            if (!again) listGate = CompletableDeferred()
+            val state = SavedStateHandle()
+            val sheet = sheet(state)
+            sheet.open(a)
+            backgroundScope.launch { sheet.load() }
+            sheet.write(AnswerPage(a), "明日にして")
+            sheet.answer(AnswerPage(a), "明日にして", 5_000)
+            if (again) {
+                pass(5_000)
+                // Saved while it had failed.
+                sheet.open(a)
+                sheet.close()
+                refused = null
+                sheet.retry(requireNotNull(sheet.outbox.shown))
+            }
+            val saved = state.get<String>("sheet")
+            // The app is stopped here, the answer arrives, and the item asks something else.
+            listGate.complete(Unit)
+            put(a, "a2", ask("何時にする？", "9時"))
+            assertEquals("", sheet(SavedStateHandle(mapOf("sheet" to saved))).opened(a).draft(AnswerPage(a)))
+        }
+    }
+
+    @Test
     fun linkToAnItemThatWaitsStaysInTheSheet() = runTest(dispatcher) {
         three()
         val sheet = sheet()
