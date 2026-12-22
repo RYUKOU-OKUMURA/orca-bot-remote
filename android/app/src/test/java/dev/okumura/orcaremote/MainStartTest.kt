@@ -1,5 +1,10 @@
 package dev.okumura.orcaremote
 
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -38,6 +43,16 @@ class MainStartTest {
         assertEquals("h", resolveMainChatId(null) { listOf(chat("a", false), chat("h", true)) })
         assertEquals("kept", resolveMainChatId("kept") { error("not asked") })
         assertEquals(null, resolveMainChatId(null) { error("offline") })
+    }
+
+    @Test fun aScreenClosedWhileAskingIsNotMovedAnyMore() = runBlocking {
+        var moved = false
+        val asking = launch(start = CoroutineStart.UNDISPATCHED) {
+            resolveMainChatId(null) { awaitCancellation() }
+            moved = true
+        }
+        asking.cancelAndJoin()
+        assertEquals(false, moved)
     }
 
     @Test fun mainChatPickedFromTheTitleListIsShownOnMain() {

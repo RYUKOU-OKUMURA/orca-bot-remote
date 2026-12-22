@@ -12,7 +12,9 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -271,7 +273,8 @@ internal fun chatOpenAction(bot: String, chatId: String, mainChatId: String?, ma
 
 /** The chat the main screen shows: the one it already chose, else the one it is about to choose from the server's list. */
 internal suspend fun resolveMainChatId(chosen: String?, fetch: suspend () -> List<Chat>): String? =
-    chosen ?: runCatching { explainChat(fetch())?.id }.getOrNull()
+    // Offline is no answer, but a screen that closed meanwhile must not be moved any more.
+    chosen ?: runCatching { explainChat(fetch())?.id }.onFailure { currentCoroutineContext().ensureActive() }.getOrNull()
 
 /** Only the list opened from the main title picks the main screen's chat; board tiles, sharing and tasks open it as usual. */
 internal fun picksInMain(bot: String, pick: Boolean, mainInStack: Boolean): Boolean =
