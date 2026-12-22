@@ -948,7 +948,11 @@ internal fun ItemScreen(
                 Text(bot, color = MaterialTheme.colorScheme.tertiary, style = MaterialTheme.typography.labelLarge)
                 Text(item.title, style = MaterialTheme.typography.headlineSmall)
                 item.result?.let { Text(it, style = MaterialTheme.typography.bodyLarge) }
-                if (item.status == "needs_you") OrcaButton({ answer(item.question?.eventId) }, Modifier.fillMaxWidth()) { Text("答える") }
+                if (item.status == "needs_you") OrcaButton({
+                    // The sheet leads back here if the item waits no more, which nothing else may tell this screen.
+                    model.refresh()
+                    answer(item.question?.eventId)
+                }, Modifier.fillMaxWidth()) { Text("答える") }
                 item.chatId?.let { chatId ->
                     OrcaTextButton(onClick = { openChat(item.bot, chatId, item.title) }, flush = true) { Text("このチャットを開く") }
                 }
