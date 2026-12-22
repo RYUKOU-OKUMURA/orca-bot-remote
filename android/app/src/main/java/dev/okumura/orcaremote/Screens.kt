@@ -84,7 +84,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -434,56 +433,49 @@ internal fun HomeScreen(
                     val waiting = sheet.outbox.homeWaiting(items.data, items.askedAt, items.error != null, bots.data)
                     item(key = "top") { HomeTop(waiting, layout.bots, meta::avatar, { sheet.open(it) }, openBot) }
                     if (botList?.isEmpty() == true) item { Text("Bot が見つかりません", Modifier.padding(OrcaInset)) }
-                    fun botRow(bot: Bot, indent: Dp) = item(key = botKey(bot)) {
-                        val mark = botMark(bot, waiting?.bots.orEmpty().contains(bot.name), meta.newReply(bot))
-                        Box(Modifier.padding(start = indent)) { BotRow(bot, mark) { openBot(bot.name) } }
+                    fun groupRow(group: GroupRef) = item(key = "group/${group.id}") {
+                        HomeRow(group.name, R.drawable.ic_chat) { openGroup(group) }
                     }
-                    fun groupRow(group: GroupRef, indent: Dp) = item(key = "group/${group.id}") {
-                        ListRow(title = group.name, onClick = { openGroup(group) }, modifier = Modifier.padding(start = indent),
-                            leading = { OrcaIcon(R.drawable.ic_chat) })
-                    }
-                    layout.sections.forEach { section ->
+                    layout.sections.forEachIndexed { index, section ->
                         val folder = section.folder
                         val open = folder == null || folderOpen[folder.id] ?: !folder.folded
                         if (folder != null) item(key = "folder/${folder.id}") {
-                            FoldHeader(folder.name, section.entries.size, open) { folderOpen = folderOpen + (folder.id to !open) }
+                            FoldHeader(folder.name, section.entries.size, open, Modifier.padding(top = 4.dp), bare = true) {
+                                folderOpen = folderOpen + (folder.id to !open)
+                            }
                         }
-                        // Folder members sit one step in, so loose items after the last folder do not read as its members.
-                        val indent = if (folder == null) 0.dp else 16.dp
+                        if (layout.lineBefore(index)) item(key = "line/$index") { HomeLine() }
                         if (open) section.entries.forEach { entry ->
                             when (entry) {
-                                is HomeEntry.BotEntry -> botRow(entry.bot, indent)
-                                is HomeEntry.GroupEntry -> groupRow(entry.group, indent)
+                                is HomeEntry.BotEntry -> item(key = botKey(entry.bot)) {
+                                    val bot = entry.bot
+                                    BotRow(bot, botMark(bot, waiting?.bots.orEmpty().contains(bot.name), meta.newReply(bot))) { openBot(bot.name) }
+                                }
+                                is HomeEntry.GroupEntry -> groupRow(entry.group)
                             }
                         }
                     }
                     if (botList != null && layout.separateGroups.isNotEmpty()) {
                         item(key = "groups") {
-                            FoldHeader("グループ", layout.separateGroups.size, groupsOpen) { groupsOpen = !groupsOpen }
+                            FoldHeader("グループ", layout.separateGroups.size, groupsOpen, Modifier.padding(top = 4.dp), bare = true) {
+                                groupsOpen = !groupsOpen
+                            }
                         }
-                        if (groupsOpen) layout.separateGroups.forEach { groupRow(it, 0.dp) }
+                        if (groupsOpen) layout.separateGroups.forEach { groupRow(it) }
                     }
                     item {
-                        HorizontalDivider(
-                            Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
-                            color = MaterialTheme.colorScheme.outlineVariant,
-                        )
-                        ListRow(
-                            title = summaryTitle(summary.data?.summary?.runAt),
-                            onClick = openSummary,
-                            leading = { OrcaIcon(R.drawable.ic_summary) },
-                            subtitle = if (summary.error != null) "まとめを読めませんでした" else summary.data?.let { result ->
+                        HomeLine()
+                        HomeRow(
+                            summaryTitle(summary.data?.summary?.runAt), R.drawable.ic_summary,
+                            if (summary.error != null) "まとめを読めませんでした" else summary.data?.let { result ->
                                 markdownPreview(result.summary?.content) ?: "まだありません"
                             },
+                            openSummary,
                         )
                     }
                     item {
                         val count = openTaskCount.data
-                        ListRow(
-                            title = if (count == null || count == 0) "タスクリスト" else "タスクリスト ${count}件",
-                            onClick = openTasks,
-                            leading = { OrcaIcon(R.drawable.ic_task) },
-                        )
+                        HomeRow(if (count == null || count == 0) "タスクリスト" else "タスクリスト ${count}件", R.drawable.ic_task, open = openTasks)
                     }
                 }
             }

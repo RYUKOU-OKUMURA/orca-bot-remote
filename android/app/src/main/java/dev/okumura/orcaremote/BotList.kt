@@ -1,6 +1,7 @@
 package dev.okumura.orcaremote
 
 import androidx.activity.compose.LocalActivity
+import androidx.annotation.DrawableRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -15,6 +16,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyListLayoutInfo
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -194,3 +196,17 @@ internal fun BotRow(bot: Bot, mark: BotMark?, open: () -> Unit) = Row(
         }
     }
 }
+
+@Composable
+internal fun HomeLine() = HorizontalDivider(Modifier.padding(8.dp), color = MaterialTheme.colorScheme.outlineVariant)
+
+/** A row of the list that is no bot's. */
+@Composable
+internal fun HomeRow(title: String, @DrawableRes icon: Int, subtitle: String? = null, open: () -> Unit) = ListRow(
+    title, open, Modifier.padding(vertical = 2.dp), subtitle = subtitle, showChevron = false,
+    leading = {
+        Box(Modifier.size(44.dp).clip(MaterialTheme.shapes.small).background(MaterialTheme.colorScheme.surface), Alignment.Center) {
+            OrcaIcon(icon, modifier = Modifier.size(24.dp))
+        }
+    },
+)

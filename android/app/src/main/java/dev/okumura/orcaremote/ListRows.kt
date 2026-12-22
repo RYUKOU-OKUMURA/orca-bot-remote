@@ -93,10 +93,10 @@ internal fun ChatRow(
     }
 }
 
-/** Collapsible "label (N件)" heading for a list's secondary section; the chevron turns down when open. */
+/** Collapsible "label (N件)" heading for a list's secondary section, or a [bare] "label N"; the chevron turns down when open. */
 @Composable
 internal fun FoldHeader(
-    label: String, count: Int?, expanded: Boolean, modifier: Modifier = Modifier, toggle: () -> Unit,
+    label: String, count: Int?, expanded: Boolean, modifier: Modifier = Modifier, bare: Boolean = false, toggle: () -> Unit,
 ) = Row(
     modifier.fillMaxWidth().clip(MaterialTheme.shapes.small).clickable { toggle() }
         .heightIn(min = 48.dp).padding(horizontal = 8.dp, vertical = 12.dp)
@@ -106,9 +106,12 @@ internal fun FoldHeader(
 ) {
     val color = MaterialTheme.colorScheme.onSurfaceVariant
     Text(
-        label + (count?.let { " (${it}件)" } ?: ""), Modifier.weight(1f, fill = false),
+        label + (count?.takeUnless { bare }?.let { " (${it}件)" } ?: ""), Modifier.weight(1f, fill = false),
         style = MaterialTheme.typography.labelLarge, color = color, maxLines = 1, overflow = TextOverflow.Ellipsis,
     )
+    count?.takeIf { bare }?.let {
+        Text("$it", Modifier.semantics { contentDescription = "${it}件" }, color = color, style = MaterialTheme.typography.bodyMedium)
+    }
     OrcaIcon(if (expanded) R.drawable.ic_expanded else R.drawable.ic_chevron, modifier = Modifier.size(18.dp), tint = color)
 }
 
