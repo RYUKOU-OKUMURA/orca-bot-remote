@@ -638,9 +638,12 @@ private fun Questions(sheet: AnswerSheetModel, meta: ChatMetaStore, cramped: Boo
     LaunchedEffect(target) {
         if (target == null) return@LaunchedEffect
         try {
-            // Until it is laid out again, the pager still counts by the pages it had.
-            snapshotFlow { pager.layoutInfo.visiblePagesInfo }.first { shown -> shown.isNotEmpty() && shown.all { pages.getOrNull(it.index)?.key == it.key } }
-            pager.animateScrollToPage(pages.indexOf(target), animationSpec = tween(300))
+            do {
+                // Until it is laid out again, the pager still counts by the pages it had.
+                snapshotFlow { pager.layoutInfo.visiblePagesInfo }.first { shown -> shown.isNotEmpty() && shown.all { pages.getOrNull(it.index)?.key == it.key } }
+                pager.animateScrollToPage(pages.indexOf(target), animationSpec = tween(300))
+                // The way was measured at its start: an item on it that turned out to ask more leaves the sheet short of the end.
+            } while (target in pages && pages.getOrNull(pager.currentPage) != target)
         } finally {
             sheet.arrived(target)
         }
