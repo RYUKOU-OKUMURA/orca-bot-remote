@@ -387,6 +387,8 @@ private fun RemoteApp(
         }
         composable<ShareRoute> { entry ->
             if (api != null) ShareScreen(api, meta, back, openSettings) { bot, chat ->
+                // On its way out the screen still takes a second tap.
+                if (nav.currentBackStackEntry != entry) return@ShareScreen
                 val draft = entry.savedStateHandle.get<String>(SharedDraftKey)
                 nav.navigate(ChatsRoute(bot, entry.id)) { popUpTo<ShareRoute> { inclusive = true } }
                 // At once, unless the server has to be asked first.
