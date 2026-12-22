@@ -41,7 +41,7 @@ class IncomingIntentTest {
         fun box() = SendModel(SavedStateHandle(), ChatDraft(SavedStateHandle(), AttachmentLimits.Conversation)) { "" }
         val home = box().apply { draft = "書きかけ" }
         val other = box()
-        val read = CompletableDeferred<Unit>()
+        var read = CompletableDeferred<Unit>()
         val files = mutableListOf<String>()
         fun show(chat: SendModel<String>, id: String) =
             launch { applySharedDrafts(screen, chat, id) { read.await(); files += it } }.also { runCurrent() }
@@ -64,9 +64,14 @@ class IncomingIntentTest {
         assertEquals(listOf("content://a"), files)
         assertEquals("共有した文章は先頭の10,000文字まで取り込みました。送信前に内容を確認してください", home.chat?.notice)
 
-        // The chat is in front already when the next one comes.
-        share("home", SharedDraft("もう1つ", emptyList()))
-        assertEquals("書きかけ\n共有した文章\nもう1つ", home.draft)
+        // The chat is in front already when the next two come, the second while the file of the first is being read.
+        read = CompletableDeferred()
+        share("home", SharedDraft("もう1つ", listOf("content://b")))
+        share("home", SharedDraft("さらに1つ", emptyList()))
+        read.complete(Unit)
+        runCurrent()
+        assertEquals("書きかけ\n共有した文章\nもう1つ\nさらに1つ", home.draft)
+        assertEquals(listOf("content://a", "content://b"), files)
         again.cancel()
     }
 

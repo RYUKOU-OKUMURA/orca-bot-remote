@@ -36,7 +36,8 @@ internal suspend fun applySharedDrafts(
     if (shared.textTruncated) sender.chat?.let { chat ->
         chat.notice = listOfNotNull(chat.notice, "共有した文章は先頭の10,000文字まで取り込みました。送信前に内容を確認してください").joinToString("\n")
     }
-    destination[SharedDraftKey + chatId] = null
+    // Unless another one came meanwhile: that is next.
+    if (destination.get<String>(SharedDraftKey + chatId) == encoded) destination[SharedDraftKey + chatId] = null
 }
 
 @Composable
