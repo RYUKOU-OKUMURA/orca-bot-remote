@@ -312,7 +312,8 @@ internal class GroupChat(
                 checkedSinceAttempt = false
                 if (failure == null) {
                     settle(op)
-                    sent = sent + op
+                    // A read from before the send may have brought it already.
+                    if (data?.messages.orEmpty().none { it.id == op.messageId }) sent = sent + op
                     // On its own: a read can take a minute, and the owner may go on writing.
                     viewModelScope.launch { load(afterCurrent = true) }
                     return@launch

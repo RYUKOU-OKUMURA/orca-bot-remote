@@ -2,6 +2,7 @@ package dev.okumura.orcaremote
 
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.Channel
@@ -24,6 +25,8 @@ class GroupChatTest {
     private val pages = Channel<Any>(Channel.UNLIMITED)
     private val posts = mutableListOf<GroupOperation>()
     private var outcome: ApiError? = null
+    /** Holds back the answer to a send until it completes. */
+    private var answer = CompletableDeferred(Unit)
     private var stored: String? = null
     /** Mimics SharedPreferences: memory takes the value even when the disk write then fails. */
     private var saveFails: Boolean? = null // null: saves; false: commit returns false; true: throws
@@ -45,7 +48,7 @@ class GroupChatTest {
             saveFails == null
         },
         fetch = { pages.receive().let { it as? GroupMessages ?: throw ApiFailure(it as ApiError) } },
-        post = { op -> posts += op; outcome?.let { throw ApiFailure(it) } },
+        post = { op -> posts += op; answer.await(); outcome?.let { throw ApiFailure(it) } },
         newId = { "id-${++ids}" },
     )
 
@@ -372,6 +375,25 @@ class GroupChatTest {
         pages.trySend(page(3, "id-1")) // The read from before the send already has it.
         main.scheduler.runCurrent()
         assertTrue(chat.sent.isEmpty())
+    }
+
+    @Test
+    fun aMessageReadBeforeItsSendIsAnsweredIsNotShownTwiceEither() {
+        val chat = chat().loaded(page(3))
+        chat.refresh()
+        main.scheduler.runCurrent()
+        answer = CompletableDeferred()
+        chat.edit("全員へ")
+        chat.send()
+        main.scheduler.runCurrent()
+        pages.trySend(page(3, "id-1"))
+        main.scheduler.runCurrent()
+        assertTrue(chat.sending)
+        answer.complete(Unit)
+        main.scheduler.runCurrent()
+        assertFalse(chat.sending)
+        // The read after the send is still under way.
+        assertEquals(listOf("id-1"), chat.data!!.messages.map { it.id } + chat.sent.map { it.messageId })
     }
 
     private fun uncertain(text: String = "全員へ"): GroupOperation {
